@@ -258,11 +258,16 @@ RETRY_DELAYS = (5, 15)
 TRANSIENT_HTTP = frozenset({429, 500, 502, 503, 504})
 
 
+class _RejectRedirects(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise urllib.error.HTTPError(req.full_url, code, "redirect refused", headers, fp)
+
+
 def _post_with_retries(request: urllib.request.Request) -> dict[str, Any]:
     attempts = len(RETRY_DELAYS) + 1
     for attempt in range(attempts):
         try:
-            with urllib.request.urlopen(request, timeout=60) as response:
+            with urllib.request.build_opener(_RejectRedirects()).open(request, timeout=60) as response:
                 return json.loads(response.read().decode("utf-8"))
         except urllib.error.HTTPError as exc:
             if exc.code in TRANSIENT_HTTP and attempt < attempts - 1:
