@@ -26,7 +26,6 @@ def bootstrap(required, trusted_probes, session_id, now=None):
     Probe registry is a trusted host dependency, not model input. Each probe
     must independently establish identity and read-only scope.
     """
-    from uuid import uuid4
     observations = {}
     for name in required:
         probe = trusted_probes.get(name)
@@ -34,12 +33,9 @@ def bootstrap(required, trusted_probes, session_id, now=None):
             continue
         try:
             result = probe()
-            if result is not True:
+            if not isinstance(result, dict):
                 continue
         except Exception:
             continue
-        observations[name] = dict(session_id=session_id,
-            observed_at=(now or datetime.now(timezone.utc)).isoformat(),
-            authenticated=True, probe_ok=True, read_only=True,
-            receipt_id=uuid4().hex)
+        observations[name] = dict(result)
     return assess(required, observations, session_id, now or datetime.now(timezone.utc))
