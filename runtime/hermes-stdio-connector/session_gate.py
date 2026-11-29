@@ -6,13 +6,20 @@ def assess(required, observations, session_id, now=None):
     if not session_id or not required or len(set(required)) != len(required):
         raise ValueError('nonempty unique requirements and session identity required')
     gaps = {}
+    seen = set()
     for capability in required:
         r = observations.get(capability, {})
         try:
             age = (now - datetime.fromisoformat(r['observed_at'])).total_seconds()
             valid = (r['session_id'] == session_id and 0 <= age <= 300
                      and r['authenticated'] is True and r['probe_ok'] is True
-                     and r['read_only'] is True and bool(r['receipt_id']))
+                     and r['read_only'] is True
+                     and r.get('capability') == capability
+                     and isinstance(r.get('principal'), str) and bool(r['principal'].strip())
+                     and isinstance(r.get('receipt_id'), str) and bool(r['receipt_id'].strip())
+                     and r['receipt_id'] not in seen)
+            if valid:
+                seen.add(r['receipt_id'])
         except (KeyError, TypeError, ValueError):
             valid = False
         if not valid:
