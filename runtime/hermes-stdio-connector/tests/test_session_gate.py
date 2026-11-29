@@ -3,7 +3,7 @@ import sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from datetime import datetime, timezone, timedelta
-from session_gate import assess
+from session_gate import assess, bootstrap
 class Gate(unittest.TestCase):
     def setUp(self):
         self.now = datetime.now(timezone.utc)
@@ -22,4 +22,11 @@ class Gate(unittest.TestCase):
     def test_empty(self):
         with self.assertRaises(ValueError): assess([], {}, 's', self.now)
     def test_malformed(self): self.assertEqual(self.check(observed_at='bad'), 'DEGRADED')
+    def test_bootstrap_requires_adapter_receipt(self):
+        for receipt in (True, {}, dict(self.r, session_id='old'),
+                        dict(self.r, read_only=False), dict(self.r, authenticated=False),
+                        dict(self.r, observed_at=(self.now-timedelta(seconds=301)).isoformat())):
+            with self.subTest(receipt=receipt):
+                self.assertEqual(bootstrap(['git'], {'git': lambda: receipt}, 's', self.now)['state'], 'DEGRADED')
+        self.assertEqual(bootstrap(['git'], {'git': lambda: self.r}, 's', self.now)['state'], 'READY')
 if __name__ == '__main__': unittest.main()
