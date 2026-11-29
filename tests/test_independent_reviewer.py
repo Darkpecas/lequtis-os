@@ -124,6 +124,19 @@ class IndependentReviewerTests(unittest.TestCase):
         self.assertFalse(result["in_scope"])
         self.assertIn("billing eligibility unverified", result["findings"][0]["summary"])
 
+    def test_verdict_findings_fail_closed(self):
+        note = {"severity": "note", "summary": "advisory"}
+        blocking = {"severity": "blocking", "summary": "stop"}
+        for raw, expected in (([], "pass"), ([note], "pass"),
+                              ([blocking], "block"), (None, "fail_closed"),
+                              ([{}], "fail_closed"), ([note]*21, "fail_closed"),
+                              ([{"severity": "note", "summary": " "}], "fail_closed")):
+            with self.subTest(raw=raw):
+                verdict, scope, findings = reviewer._from_model(
+                    {"verdict": "pass", "in_scope": True, "findings": raw})
+                self.assertEqual(verdict, expected)
+                self.assertEqual(scope, expected == "pass")
+
     def test_comment_is_not_an_approval(self):
         result = reviewer.review("", "")
         body = reviewer.comment_body(result, "abc")
