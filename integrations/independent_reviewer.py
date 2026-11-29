@@ -185,6 +185,10 @@ def review(
         result["in_scope"] = False
         result["findings"].insert(0, _finding("blocking", FAIL_CLOSED))
         return result
+    if not acceptance_criteria.strip():
+        result["findings"].append(_finding("blocking", "acceptance criteria are empty"))
+        result["verdict"] = "fail_closed"
+        return result
     if result["verdict"] == "block" and (not diff.strip() or truncated):
         return result
     caller = transport or default_transport
@@ -317,7 +321,7 @@ def post_review(repo: str, pr: str, head_sha: str, body: str, token: str) -> Non
         },
         method="POST",
     )
-    with urllib.request.urlopen(request, timeout=30) as response:
+    with urllib.request.build_opener(_RejectRedirects()).open(request, timeout=30) as response:
         response.read()
 
 
