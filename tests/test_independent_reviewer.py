@@ -103,6 +103,17 @@ class IndependentReviewerTests(unittest.TestCase):
             os.environ.pop("LEQUTIS_REVIEWER_ALLOW_PAID", None)
         self.assertIn("api.openai.com", paid)
 
+    def test_blank_criteria_never_calls_transport(self):
+        os.environ["LEQUTIS_REVIEWER_API_KEY"] = "synthetic"
+        for criteria in ("", " \t\n"):
+            with self.subTest(criteria=criteria):
+                def forbidden(*args):
+                    self.fail("transport called for blank criteria")
+                result = reviewer.review("+note\n", criteria, transport=forbidden)
+                self.assertEqual(result["verdict"], "fail_closed")
+                self.assertFalse(result["in_scope"])
+                self.assertIn("acceptance criteria are empty", result["findings"][0]["summary"])
+
     def test_comment_is_not_an_approval(self):
         result = reviewer.review("", "")
         body = reviewer.comment_body(result, "abc")
