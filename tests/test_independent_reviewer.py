@@ -114,6 +114,16 @@ class IndependentReviewerTests(unittest.TestCase):
                 self.assertFalse(result["in_scope"])
                 self.assertIn("acceptance criteria are empty", result["findings"][0]["summary"])
 
+    def test_unverified_billing_blocks_default_transport(self):
+        from unittest.mock import patch
+        os.environ["LEQUTIS_REVIEWER_API_KEY"] = "synthetic"
+        with patch.object(reviewer, "default_transport") as network:
+            result = reviewer.review("+note\n", "- tests pass")
+            network.assert_not_called()
+        self.assertEqual(result["verdict"], "fail_closed")
+        self.assertFalse(result["in_scope"])
+        self.assertIn("billing eligibility unverified", result["findings"][0]["summary"])
+
     def test_comment_is_not_an_approval(self):
         result = reviewer.review("", "")
         body = reviewer.comment_body(result, "abc")
