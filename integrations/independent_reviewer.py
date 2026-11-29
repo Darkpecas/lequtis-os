@@ -142,26 +142,21 @@ def _parse_model_json(content: str) -> dict[str, Any]:
 
 
 def _from_model(parsed: dict[str, Any]) -> tuple[str, bool, list[dict[str, str]]]:
-    verdict = parsed.get("verdict")
-    in_scope = parsed.get("in_scope")
-    raw = parsed.get("findings") or []
-    findings: list[dict[str, str]] = []
-    if isinstance(raw, list):
-        for item in raw[:20]:
-            if not isinstance(item, dict):
-                continue
-            severity = item.get("severity")
-            summary = item.get("summary")
-            if severity not in ("blocking", "note") or not isinstance(summary, str):
-                continue
-            findings.append(_finding(severity, summary))
-    if verdict not in ("pass", "block") or not isinstance(in_scope, bool):
-        findings.append(_finding("blocking", "reviewer output was not a pass/block verdict"))
-        return "fail_closed", False, findings
-    if verdict == "pass" and not in_scope:
-        findings.append(_finding("blocking", "reviewer did not judge the diff in scope"))
-        return "block", False, findings
-    return verdict, in_scope, findings
+    verdict = parsed.get('verdict')
+    in_scope = parsed.get('in_scope')
+    raw = parsed.get('findings')
+    findings = []
+    if not isinstance(raw, list) or len(raw)>20:
+        return 'fail_closed', False, [_finding('blocking','invalid or excessive findings')]
+    for item in raw:
+        if not isinstance(item,dict) or item.get('severity') not in ('blocking','note') or not isinstance(item.get('summary'),str) or not item['summary'].strip():
+            return 'fail_closed', False, [_finding('blocking','malformed finding')]
+        findings.append(_finding(item['severity'],item['summary']))
+    if verdict not in ('pass','block') or not isinstance(in_scope,bool):
+        return 'fail_closed',False,findings+[_finding('blocking','invalid verdict')]
+    if not in_scope or any(f['severity']=='blocking' for f in findings):
+        return 'block',False,findings
+    return verdict,in_scope,findings
 
 
 def review(
