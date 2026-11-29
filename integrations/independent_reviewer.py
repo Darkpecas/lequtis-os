@@ -191,7 +191,11 @@ def review(
         return result
     if result["verdict"] == "block" and (not diff.strip() or truncated):
         return result
-    caller = transport or default_transport
+    if transport is None:
+        result["verdict"] = "fail_closed"
+        result["findings"].append(_finding("blocking", "reviewer billing eligibility unverified; network disabled"))
+        return result
+    caller = transport
     try:
         payload = {
             "model": os.environ.get("LEQUTIS_REVIEWER_MODEL") or DEFAULT_MODEL,
