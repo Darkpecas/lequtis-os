@@ -7,7 +7,7 @@ from session_gate import assess, bootstrap
 class Gate(unittest.TestCase):
     def setUp(self):
         self.now = datetime.now(timezone.utc)
-        self.r = dict(session_id='s', observed_at=self.now.isoformat(), authenticated=True, probe_ok=True, read_only=True, receipt_id='r')
+        self.r = dict(session_id='s', observed_at=self.now.isoformat(), authenticated=True, probe_ok=True, read_only=True, receipt_id='r', capability='git', principal='fixture')
     def check(self, **changes):
         return assess(['git'], {'git': dict(self.r, **changes)}, 's', self.now)['state']
     def test_ready(self): self.assertEqual(self.check(), 'READY')
@@ -29,4 +29,9 @@ class Gate(unittest.TestCase):
             with self.subTest(receipt=receipt):
                 self.assertEqual(bootstrap(['git'], {'git': lambda: receipt}, 's', self.now)['state'], 'DEGRADED')
         self.assertEqual(bootstrap(['git'], {'git': lambda: self.r}, 's', self.now)['state'], 'READY')
+    def test_wrong_capability(self): self.assertEqual(self.check(capability='drive'), 'DEGRADED')
+    def test_blank_principal(self): self.assertEqual(self.check(principal=' '), 'DEGRADED')
+    def test_boolean_receipt(self): self.assertEqual(self.check(receipt_id=True), 'DEGRADED')
+    def test_duplicate_receipt(self):
+        self.assertEqual(assess(['git','drive'], {'git': self.r, 'drive': dict(self.r, capability='drive')}, 's', self.now)['state'], 'DEGRADED')
 if __name__ == '__main__': unittest.main()
