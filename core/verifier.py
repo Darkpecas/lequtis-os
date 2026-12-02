@@ -93,9 +93,13 @@ def verify_independent(
                 "completed_tasks": completed,
             }
         )
+        # No correlation id means only the event chain and task counts were
+        # checked. Say so explicitly so a caller cannot read this as a full pass.
         return {
             "ok": True,
             "mode": "independent",
+            "scope": "chain_only",
+            "full_verification": False,
             "rejects_self_report": True,
             "findings": findings,
             "chain": chain,

@@ -1361,17 +1361,28 @@ def run_loop(correlation_id: str | None = None) -> dict[str, Any]:
         raise
 
 
-def unfinished_work() -> list[dict[str, Any]]:
+def unfinished_work(include_held: bool = False) -> list[dict[str, Any]]:
+    """Open obligations. ``include_held`` adds canonical intake rows that are
+    still ``awaiting_approval``: they are held, not executable, but they must
+    stay visible until a person approves or rejects them."""
+    statuses = ["pending", "running", "failed"]
+    if include_held:
+        statuses.append("awaiting_approval")
+    marks = ",".join("?" for _ in statuses)
     with connect() as db:
         rows = db.execute(
-            """
+            f"""
             SELECT id, title, action, status, idempotency_key, error
             FROM tasks
-            WHERE status IN ('pending','running','failed')
+            WHERE status IN ({marks})
             ORDER BY created ASC
-            """
+            """,
+            statuses,
         ).fetchall()
-    return [dict(r) for r in rows]
+    out = [dict(r) for r in rows]
+    for item in out:
+        item["held"] = item["status"] == "awaiting_approval"
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -1719,7 +1730,8 @@ def gates_report() -> dict[str, Any]:
 # Skills / independent verify / knowledge search / access parity
 # ---------------------------------------------------------------------------
 
-def skill_propose(name: str, version: str = "0.1.0", evidence: dict | None = None) -> str:
+def skill_propose(name: str, version: str = "0.1.0", evidence: dict | None = None,
+                  proposer_id: str | None = None) -> str:
     from skills import propose_skill
 
     init()
@@ -1727,6 +1739,7 @@ def skill_propose(name: str, version: str = "0.1.0", evidence: dict | None = Non
         name=name,
         version=version,
         evidence=evidence,
+        proposer_id=proposer_id,
         connect=connect,
         now=now,
         event=event,
@@ -1765,8 +1778,11 @@ def verify_independent(correlation_id: str | None = None) -> dict[str, Any]:
     )
 
 
-def search_knowledge(query: str, limit: int = 20) -> dict[str, Any]:
-    """Search assimilated knowledge_items + memory by substring (local only)."""
+def search_knowledge(query: str, limit: int = 20, include_unverified: bool = False) -> dict[str, Any]:
+    """Search assimilated knowledge_items + memory by substring (local only).
+
+    Memory rows written by canonical intake (kind ``submitted_*``) are unverified
+    claims. They are excluded unless ``include_unverified`` is set."""
     init()
     q = (query or "").strip()
     if not q:
@@ -1793,10 +1809,11 @@ def search_knowledge(query: str, limit: int = 20) -> dict[str, Any]:
                 SELECT id, kind, content, created
                 FROM memory
                 WHERE content LIKE ?
+                  AND (? = 1 OR substr(kind, 1, 10) <> 'submitted_')
                 ORDER BY created DESC
                 LIMIT ?
                 """,
-                (like, limit),
+                (like, 1 if include_unverified else 0, limit),
             ).fetchall()
         ]
     event(
@@ -3079,7 +3096,7 @@ def main() -> None:
         print(json.dumps(verify_independent(cid), indent=2))
 
     elif cmd == "unfinished":
-        print(json.dumps(unfinished_work(), indent=2))
+        print(json.dumps(unfinished_work(include_held=True), indent=2))
 
     elif cmd == "sources":
         sub = argv[2] if len(argv) > 2 else "list"
