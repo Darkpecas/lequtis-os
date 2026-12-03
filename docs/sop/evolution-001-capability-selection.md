@@ -64,3 +64,6 @@ Incumbent bias; premature search termination; benchmark leakage; incomparable co
 
 ## Change log
 2026-12-03: proposed dedicated comparative evolution procedure, graph seed and research queue. No live runtime, canonical database or external projection changed.
+
+## Voice knowledge intake
+Apply [KNOW-001](knowledge-001-voice-transcript-capture.md) to authorized spoken research, decisions, corrections and assistant output before assimilation. Preserve private source text separately from derived knowledge and evidence. Missing transcripts remain open obligations; do not claim capture without verified read-back.
