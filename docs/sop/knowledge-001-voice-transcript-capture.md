@@ -1,6 +1,6 @@
 ---
 id: KNOW-001
-title: Authorized voice and transcript capture
+title: Authorized conversation and transcript capture
 owner: alan_operator
 version: 0.1.0
 status: draft
@@ -16,10 +16,10 @@ evidence_status: proposal
 # KNOW-001 | Authorized voice and transcript capture
 
 ## Purpose
-Preserve the intellectual substance of authorized voice interactions, including the operator's spoken ideas, instructions, corrections, decisions and the assistant's spoken responses. Voice is a first-class knowledge input, not disposable conversation. Maintain a distinction between the original transcript, corrected transcript, derived knowledge and executable obligations.
+Preserve the intellectual substance of authorized voice interactions, including the operator's spoken ideas, instructions, corrections, decisions and the assistant's spoken responses. Voice and typed conversation are first-class knowledge inputs, not disposable conversation. Maintain a distinction between the original transcript, corrected transcript, derived knowledge and executable obligations.
 
 ## Scope
-ChatGPT voice and dictation, LeQutis/Hermes voice channels, authorized Telegram voice messages and generated speech. Capture only authorized material; never record other people without appropriate permission. No background microphone surveillance. Private conversations and transcripts must not be published to a public repository.
+Typed conversations and assistant responses, ChatGPT voice and dictation, LeQutis/Hermes voice channels, authorized Telegram voice messages and generated speech. Capture only authorized material; never record other people without appropriate permission. No background microphone surveillance. Private conversations and transcripts must not be published to a public repository.
 
 ## Prerequisites
 An authorized transcript/export or audio file; verified private storage with access controls; agreed retention and deletion settings; identified session/message IDs. Prefer existing platform text and local/offline transcription. No new spend or unapproved third-party processing. ChatGPT's voice transcript may differ from actual speech, and audio retention is limited; never assume missing audio can be recovered.
@@ -51,3 +51,6 @@ ASR omissions, overlapping speech, fabricated speaker attribution, source expiry
 
 ## Change log
 2026-12-03: proposed voice-to-knowledge standard. No audio files, private transcript content or production capture receipts included.
+
+## Written conversation completeness
+Capture all available authorized written turns and voice transcripts with their original wording in the private source store; include assistant research, tables, plans, corrections, references and substantive tool receipts where available and permitted. Maintain a source-to-SOP coverage register, classifying each turn as captured, mapped, excluded with reason, or missing. Preserve exact originals separately from normalized SOPs, and never represent a summary as verbatim or an inaccessible turn as captured. W3C provenance model: https://www.w3.org/TR/prov-overview/. The current discussion's semantic consolidation is [EVO-002](evolution-002-liquid-neurology-and-infrastructure.md). No verbatim private archive is claimed by this commit.
