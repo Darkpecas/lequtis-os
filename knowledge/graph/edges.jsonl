@@ -16,3 +16,16 @@
 {"from":"concept:private-transcript-retention","to":"sop:know-001","rel":"governs","source":"docs/sop/knowledge-001-voice-transcript-capture.md","status":"proposal","recorded":"2026-12-03"}
 {"from":"sop:know-001","to":"gate:voice-readback","rel":"depends_on","source":"docs/sop/knowledge-001-voice-transcript-capture.md","status":"proposal","recorded":"2026-12-03"}
 {"from":"sop:know-001","to":"sop:evo-001","rel":"supports","source":"docs/sop/knowledge-001-voice-transcript-capture.md","status":"proposal","recorded":"2026-12-03"}
+{"from":"sop:cog-001","to":"concept:ln-morphology","rel":"governs","source":"docs/sop/cognition-001-liquid-neurology.md","status":"proposal","recorded":"2026-12-03"}
+{"from":"sop:cog-001","to":"concept:ln-curiosity","rel":"governs","source":"docs/sop/cognition-001-liquid-neurology.md","status":"proposal","recorded":"2026-12-03"}
+{"from":"sop:cog-001","to":"concept:ln-foveation","rel":"governs","source":"docs/sop/cognition-001-liquid-neurology.md","status":"proposal","recorded":"2026-12-03"}
+{"from":"sop:cog-001","to":"concept:ln-immunity","rel":"governs","source":"docs/sop/cognition-001-liquid-neurology.md","status":"proposal","recorded":"2026-12-03"}
+{"from":"sop:cog-001","to":"concept:ln-state-fabric","rel":"governs","source":"docs/sop/cognition-001-liquid-neurology.md","status":"proposal","recorded":"2026-12-03"}
+{"from":"sop:cog-001","to":"hypothesis:ln-adaptive-compute","rel":"governs","source":"docs/sop/cognition-001-liquid-neurology.md","status":"proposal","recorded":"2026-12-03"}
+{"from":"sop:cog-001","to":"hypothesis:ln-topology","rel":"governs","source":"docs/sop/cognition-001-liquid-neurology.md","status":"proposal","recorded":"2026-12-03"}
+{"from":"sop:cog-001","to":"hypothesis:ln-memory","rel":"governs","source":"docs/sop/cognition-001-liquid-neurology.md","status":"proposal","recorded":"2026-12-03"}
+{"from":"sop:cog-001","to":"hypothesis:ln-skill-learning","rel":"governs","source":"docs/sop/cognition-001-liquid-neurology.md","status":"proposal","recorded":"2026-12-03"}
+{"from":"sop:cog-001","to":"sop:evo-001","rel":"depends_on","source":"docs/sop/cognition-001-liquid-neurology.md","status":"proposal","recorded":"2026-12-03"}
+{"from":"sop:cog-001","to":"sop:know-001","rel":"depends_on","source":"docs/sop/cognition-001-liquid-neurology.md","status":"proposal","recorded":"2026-12-03"}
+{"from":"sop:cog-001","to":"gate:live-loop-20","rel":"depends_on","source":"docs/sop/cognition-001-liquid-neurology.md","status":"proposal","recorded":"2026-12-03"}
+{"from":"sop:cog-001","to":"gate:governance-58","rel":"depends_on","source":"docs/sop/cognition-001-liquid-neurology.md","status":"proposal","recorded":"2026-12-03"}
