@@ -77,6 +77,7 @@ def _validate_admission_receipt(
     skill_id: str,
     version: str,
     test_receipt: dict[str, Any],
+    proposer_id: str | None = None,
 ) -> None:
     if not isinstance(receipt, dict):
         raise ValueError("ENABLED requires an admission_receipt object")
@@ -91,6 +92,9 @@ def _validate_admission_receipt(
             raise ValueError(f"admission receipt requires {field}")
     if receipt.get("test_receipt_sha256") != _receipt_hash(test_receipt):
         raise ValueError("admission receipt does not bind to the stored test receipt")
+    # Separation of duties: the identity that proposed a skill may not approve it.
+    if proposer_id and receipt["reviewer_id"].strip().casefold() == proposer_id.strip().casefold():
+        raise ValueError("admission reviewer must differ from the skill proposer")
 
 
 def propose_skill(
@@ -98,6 +102,7 @@ def propose_skill(
     name: str,
     version: str = "0.1.0",
     evidence: dict[str, Any] | None = None,
+    proposer_id: str | None = None,
     connect: Callable,
     now: Callable[[], str],
     event: Callable[[str, dict[str, Any]], Any],
@@ -107,7 +112,12 @@ def propose_skill(
         raise ValueError("skill name required")
     sid = str(uuid.uuid4())
     ts = now()
-    evidence_s = json.dumps(evidence or {}, sort_keys=True)
+    stored = dict(evidence or {})
+    if proposer_id is not None:
+        if not isinstance(proposer_id, str) or not proposer_id.strip():
+            raise ValueError("proposer_id must be a non-empty string")
+        stored["proposer_id"] = proposer_id.strip()
+    evidence_s = json.dumps(stored, sort_keys=True)
     with connect() as db:
         db.execute(
             """
@@ -151,7 +161,12 @@ def advance_skill(
         existing = _decode_evidence(row["evidence"])
         if evidence is not None and not isinstance(evidence, dict):
             raise ValueError("evidence must be an object")
+        if evidence is not None and "proposer_id" in evidence:
+            if evidence["proposer_id"] != existing.get("proposer_id"):
+                raise ValueError("skill proposer identity is immutable after proposal")
         merged = {**existing, **(evidence or {})}
+        if "proposer_id" in existing:
+            merged["proposer_id"] = existing["proposer_id"]
 
         if (
             current != "PROPOSED"
@@ -185,6 +200,7 @@ def advance_skill(
                 skill_id=skill_id,
                 version=row["version"],
                 test_receipt=test_receipt,
+                proposer_id=existing.get("proposer_id"),
             )
 
         ts = now()

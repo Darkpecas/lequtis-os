@@ -23,9 +23,9 @@
       "sha256": "f6b9ddea2c3c579841428a0e6adbf96af6eafe6d76f11f9fc61b1c11a9e61632"
     },
     {
-      "bytes": 106151,
+      "bytes": 107037,
       "path": "core/lequtis.py",
-      "sha256": "3fb2065468b739bd237cf0be3814245bbc3894ae8f98f1ac41854dd1ed89bcc2"
+      "sha256": "0b5e672ce5e9e109549bd8d6d6b7ae74e4a9769dfa5321d087148f24753160a8"
     },
     {
       "bytes": 3773,
@@ -33,14 +33,14 @@
       "sha256": "7b1467cc6abb0c2e32ef428c7c671e0fb2c1915ac6bcd20cc28be226507adaf2"
     },
     {
-      "bytes": 8717,
+      "bytes": 9365,
       "path": "core/skills.py",
-      "sha256": "7483855ef979edc75ead728620737c029744e57403efb4f0d6f92c3352a0d4db"
+      "sha256": "a789be7c88efcf96a0ac01a4ac310f6cce1b1dfcd49cb0d3b407a64e08616487"
     },
     {
-      "bytes": 8495,
+      "bytes": 8728,
       "path": "core/verifier.py",
-      "sha256": "4f1973c01b491d9ef697a8baa7a021885ada0cd5116b893f4d47b7f14efea9f5"
+      "sha256": "59bafcc774fdec3fc1093445d57bfcc4740fde1f0a8c0862ad91028197fa4a35"
     },
     {
       "bytes": 4858,
@@ -62,6 +62,6 @@
     "core",
     "database/schema.sql"
   ],
-  "manifest_sha256": "ce4faf84a3bdbd88c36a6220ac502bb508a2d95f9af3ca5f741d1f6475b1fd9d",
+  "manifest_sha256": "866cc038ab73091d66d3146d085d1c5baeb699c5dd6abadd805cf977049bfbc5",
   "schema": "lequtis-golden-master-v1"
 }
