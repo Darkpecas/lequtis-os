@@ -115,6 +115,28 @@ def test_separation_of_duties(L) -> None:
     print("  PASS")
 
 
+def test_proposer_identity_is_immutable(L) -> None:
+    print("TEST IMMUTABLE: transition evidence cannot replace the proposer")
+    sid = L.skill_propose("immut-helper", version="0.1.0", proposer_id="worker-alpha")
+    receipt = {
+        "status": "PASS", "skill_id": sid, "skill_version": "0.1.0",
+        "test_run_id": "immut-test-001", "isolated": True, "artifact_sha256": "c" * 64,
+    }
+    for bad in ({"proposer_id": "worker-beta", "test_receipt": receipt},
+                {"proposer_id": None, "test_receipt": receipt}):
+        try:
+            L.skill_advance(sid, "SANDBOXED", bad)
+            raise AssertionError(f"proposer override must be rejected: {bad}")
+        except ValueError as exc:
+            assert "immutable" in str(exc), exc
+    current = [s for s in L.skill_list() if s["id"] == sid][0]["status"]
+    assert current == "PROPOSED", current
+    L.skill_advance(sid, "SANDBOXED", {"test_receipt": receipt})
+    stored = [s for s in L.skill_list() if s["id"] == sid][0]
+    assert stored["status"] == "SANDBOXED", stored
+    print("  PASS")
+
+
 def test_chain_only_scope(L) -> None:
     print("TEST SCOPE: no correlation id reports chain_only")
     report = L.verify_independent()
@@ -131,6 +153,7 @@ def main() -> None:
         test_held_intake_visibility(L)
         test_unverified_memory_quarantine(L)
         test_separation_of_duties(L)
+        test_proposer_identity_is_immutable(L)
         test_chain_only_scope(L)
         print("=== GOVERNANCE GAP TESTS: ALL PASS ===")
     finally:

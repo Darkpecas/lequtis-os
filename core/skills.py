@@ -161,7 +161,12 @@ def advance_skill(
         existing = _decode_evidence(row["evidence"])
         if evidence is not None and not isinstance(evidence, dict):
             raise ValueError("evidence must be an object")
+        if evidence is not None and "proposer_id" in evidence:
+            if evidence["proposer_id"] != existing.get("proposer_id"):
+                raise ValueError("skill proposer identity is immutable after proposal")
         merged = {**existing, **(evidence or {})}
+        if "proposer_id" in existing:
+            merged["proposer_id"] = existing["proposer_id"]
 
         if (
             current != "PROPOSED"
