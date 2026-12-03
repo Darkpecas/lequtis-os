@@ -17,3 +17,13 @@
 {"id":"concept:transcript-provenance","type":"concept","label":"Separate original transcript, correction and derived knowledge","source":"docs/sop/knowledge-001-voice-transcript-capture.md","status":"proposal","recorded":"2026-12-03"}
 {"id":"concept:private-transcript-retention","type":"concept","label":"Consent, private storage and retention","source":"docs/sop/knowledge-001-voice-transcript-capture.md","status":"proposal","recorded":"2026-12-03"}
 {"id":"gate:voice-readback","type":"gate","label":"Voice capture completeness and fresh-session readback","source":"docs/sop/knowledge-001-voice-transcript-capture.md","status":"proposal","recorded":"2026-12-03"}
+{"id":"sop:cog-001","type":"sop","label":"Liquid Neurology adaptive cognition","source":"docs/sop/cognition-001-liquid-neurology.md","status":"proposal","recorded":"2026-12-03"}
+{"id":"concept:ln-morphology","type":"concept","label":"Dynamic cognitive morphology","source":"docs/sop/cognition-001-liquid-neurology.md","status":"proposal","recorded":"2026-12-03"}
+{"id":"concept:ln-curiosity","type":"concept","label":"Curiosity and cross-domain association","source":"docs/sop/cognition-001-liquid-neurology.md","status":"proposal","recorded":"2026-12-03"}
+{"id":"concept:ln-foveation","type":"concept","label":"Adaptive attention and computation","source":"docs/sop/cognition-001-liquid-neurology.md","status":"proposal","recorded":"2026-12-03"}
+{"id":"concept:ln-immunity","type":"concept","label":"Metacognition and cognitive immunity","source":"docs/sop/cognition-001-liquid-neurology.md","status":"proposal","recorded":"2026-12-03"}
+{"id":"concept:ln-state-fabric","type":"concept","label":"Persistent evidence-grounded learning","source":"docs/sop/cognition-001-liquid-neurology.md","status":"proposal","recorded":"2026-12-03"}
+{"id":"hypothesis:ln-adaptive-compute","type":"hypothesis","label":"Compare adaptive and fixed inference","source":"docs/sop/cognition-001-liquid-neurology.md","status":"proposal","recorded":"2026-12-03"}
+{"id":"hypothesis:ln-topology","type":"hypothesis","label":"Compare cognitive topology","source":"docs/sop/cognition-001-liquid-neurology.md","status":"proposal","recorded":"2026-12-03"}
+{"id":"hypothesis:ln-memory","type":"hypothesis","label":"Test adaptive memory relationships","source":"docs/sop/cognition-001-liquid-neurology.md","status":"proposal","recorded":"2026-12-03"}
+{"id":"hypothesis:ln-skill-learning","type":"hypothesis","label":"Test reusable skill acquisition","source":"docs/sop/cognition-001-liquid-neurology.md","status":"proposal","recorded":"2026-12-03"}
