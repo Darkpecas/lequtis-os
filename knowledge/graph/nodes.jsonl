@@ -12,3 +12,8 @@
 {"id":"hypothesis:browser","type":"hypothesis","label":"Compare browser intelligence","source":"docs/sop/evolution-001-capability-selection.md","status":"proposal","recorded":"2026-12-03"}
 {"id":"hypothesis:infrastructure","type":"hypothesis","label":"Compare compute providers","source":"docs/sop/evolution-001-capability-selection.md","status":"proposal","recorded":"2026-12-03"}
 {"id":"hypothesis:cognitive-composition","type":"hypothesis","label":"Compare cognitive capability combinations","source":"docs/sop/evolution-001-capability-selection.md","status":"proposal","recorded":"2026-12-03"}
+{"id":"sop:know-001","type":"sop","label":"Authorized voice and transcript capture","source":"docs/sop/knowledge-001-voice-transcript-capture.md","status":"proposal","recorded":"2026-12-03"}
+{"id":"concept:voice-as-knowledge","type":"concept","label":"Voice as a first-class knowledge input","source":"docs/sop/knowledge-001-voice-transcript-capture.md","status":"proposal","recorded":"2026-12-03"}
+{"id":"concept:transcript-provenance","type":"concept","label":"Separate original transcript, correction and derived knowledge","source":"docs/sop/knowledge-001-voice-transcript-capture.md","status":"proposal","recorded":"2026-12-03"}
+{"id":"concept:private-transcript-retention","type":"concept","label":"Consent, private storage and retention","source":"docs/sop/knowledge-001-voice-transcript-capture.md","status":"proposal","recorded":"2026-12-03"}
+{"id":"gate:voice-readback","type":"gate","label":"Voice capture completeness and fresh-session readback","source":"docs/sop/knowledge-001-voice-transcript-capture.md","status":"proposal","recorded":"2026-12-03"}
