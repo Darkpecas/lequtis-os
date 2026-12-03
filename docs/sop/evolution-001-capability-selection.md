@@ -67,3 +67,6 @@ Incumbent bias; premature search termination; benchmark leakage; incomparable co
 
 ## Voice knowledge intake
 Apply [KNOW-001](knowledge-001-voice-transcript-capture.md) to authorized spoken research, decisions, corrections and assistant output before assimilation. Preserve private source text separately from derived knowledge and evidence. Missing transcripts remain open obligations; do not claim capture without verified read-back.
+
+## Foundational Liquid Neurology workstream
+Apply [COG-001](cognition-001-liquid-neurology.md). LN is a foundational adaptive cognitive architecture, not a subordinate research-swarm function. Run recovery, durable execution, cognitive research, isolated computer experiments, infrastructure comparison and knowledge reconciliation as dependency-aware parallel tracks. Preserve current operation; verify all changes independently. The strategic programme is a proposal, not a deployed system.
