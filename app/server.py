@@ -5,6 +5,7 @@ import argparse
 import json
 import mimetypes
 import os
+import sqlite3
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -103,16 +104,20 @@ def make_server(
             if not self._authed():
                 return self._json(401, {"error": "unauthorised"})
             query = parse_qs(url.query)
-            with store.snapshot(db_path) as conn:
-                if url.path == "/api/today":
-                    return self._json(200, store.today(conn, gates_path))
-                if url.path == "/api/memory":
-                    q = (query.get("q") or [""])[0]
-                    return self._json(200, {"results": store.memory_search(conn, q)})
-                if url.path == "/api/evidence":
-                    return self._json(200, store.evidence(conn))
-                if url.path == "/api/status":
-                    return self._json(200, store.status(conn))
+            try:
+                with store.snapshot(db_path) as conn:
+                    if url.path == "/api/today":
+                        return self._json(200, store.today(conn, gates_path))
+                    if url.path == "/api/memory":
+                        q = (query.get("q") or [""])[0]
+                        return self._json(200, {"results": store.memory_search(conn, q)})
+                    if url.path == "/api/evidence":
+                        return self._json(200, store.evidence(conn))
+                    if url.path == "/api/status":
+                        return self._json(200, store.status(conn))
+            except (sqlite3.Error, OSError):
+                # torn copy, corrupt or vanished DB: answer, never drop the connection
+                return self._json(503, {"error": "state_unavailable"})
             return self._json(404, {"error": "not_found"})
 
         def _static(self, raw_path: str):

@@ -131,6 +131,13 @@ class ServerTests(ServerCase):
         self.assertEqual(self.req("PUT", "/api/today", {"a": 1}, token=tok)[0], 405)
         self.assertEqual(self.req("DELETE", "/api/today", token=tok)[0], 405)
 
+    def test_unreadable_db_returns_503_json_not_a_dropped_connection(self):
+        tok = self.login()
+        self.k.db.write_bytes(b"this is not a sqlite database" * 50)
+        for p in ("/api/today", "/api/memory?q=a", "/api/evidence", "/api/status"):
+            s, b, _ = self.req("GET", p, token=tok)
+            self.assertEqual((s, b["error"]), (503, "state_unavailable"), p)
+
     def test_readonly_db_unchanged_after_requests(self):
         before = sha(self.k.db)
         tok = self.login()
