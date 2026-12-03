@@ -1,0 +1,13 @@
+{"from":"concept:incumbent-challenge","to":"sop:evo-001","rel":"supports","source":"docs/sop/evolution-001-capability-selection.md","status":"proposal","recorded":"2026-12-03"}
+{"from":"concept:fitness-evidence","to":"sop:evo-001","rel":"supports","source":"docs/sop/evolution-001-capability-selection.md","status":"proposal","recorded":"2026-12-03"}
+{"from":"concept:continuous-risk-review","to":"sop:evo-001","rel":"supports","source":"docs/sop/evolution-001-capability-selection.md","status":"proposal","recorded":"2026-12-03"}
+{"from":"concept:bounded-research","to":"sop:evo-001","rel":"supports","source":"docs/sop/evolution-001-capability-selection.md","status":"proposal","recorded":"2026-12-03"}
+{"from":"concept:harvest-only","to":"sop:evo-001","rel":"supports","source":"docs/sop/evolution-001-capability-selection.md","status":"proposal","recorded":"2026-12-03"}
+{"from":"sop:evo-001","to":"gate:live-loop-20","rel":"depends_on","source":"docs/sop/evolution-001-capability-selection.md","status":"proposal","recorded":"2026-12-03"}
+{"from":"sop:evo-001","to":"gate:governance-58","rel":"depends_on","source":"docs/sop/evolution-001-capability-selection.md","status":"proposal","recorded":"2026-12-03"}
+{"from":"sop:evo-001","to":"hypothesis:durable-execution","rel":"governs","source":"docs/sop/evolution-001-capability-selection.md","status":"proposal","recorded":"2026-12-03"}
+{"from":"sop:evo-001","to":"hypothesis:workforce","rel":"governs","source":"docs/sop/evolution-001-capability-selection.md","status":"proposal","recorded":"2026-12-03"}
+{"from":"sop:evo-001","to":"hypothesis:agent-computer","rel":"governs","source":"docs/sop/evolution-001-capability-selection.md","status":"proposal","recorded":"2026-12-03"}
+{"from":"sop:evo-001","to":"hypothesis:browser","rel":"governs","source":"docs/sop/evolution-001-capability-selection.md","status":"proposal","recorded":"2026-12-03"}
+{"from":"sop:evo-001","to":"hypothesis:infrastructure","rel":"governs","source":"docs/sop/evolution-001-capability-selection.md","status":"proposal","recorded":"2026-12-03"}
+{"from":"sop:evo-001","to":"hypothesis:cognitive-composition","rel":"governs","source":"docs/sop/evolution-001-capability-selection.md","status":"proposal","recorded":"2026-12-03"}
