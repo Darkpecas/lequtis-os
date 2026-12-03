@@ -11,3 +11,8 @@
 {"from":"sop:evo-001","to":"hypothesis:browser","rel":"governs","source":"docs/sop/evolution-001-capability-selection.md","status":"proposal","recorded":"2026-12-03"}
 {"from":"sop:evo-001","to":"hypothesis:infrastructure","rel":"governs","source":"docs/sop/evolution-001-capability-selection.md","status":"proposal","recorded":"2026-12-03"}
 {"from":"sop:evo-001","to":"hypothesis:cognitive-composition","rel":"governs","source":"docs/sop/evolution-001-capability-selection.md","status":"proposal","recorded":"2026-12-03"}
+{"from":"concept:voice-as-knowledge","to":"sop:know-001","rel":"supports","source":"docs/sop/knowledge-001-voice-transcript-capture.md","status":"proposal","recorded":"2026-12-03"}
+{"from":"concept:transcript-provenance","to":"sop:know-001","rel":"supports","source":"docs/sop/knowledge-001-voice-transcript-capture.md","status":"proposal","recorded":"2026-12-03"}
+{"from":"concept:private-transcript-retention","to":"sop:know-001","rel":"governs","source":"docs/sop/knowledge-001-voice-transcript-capture.md","status":"proposal","recorded":"2026-12-03"}
+{"from":"sop:know-001","to":"gate:voice-readback","rel":"depends_on","source":"docs/sop/knowledge-001-voice-transcript-capture.md","status":"proposal","recorded":"2026-12-03"}
+{"from":"sop:know-001","to":"sop:evo-001","rel":"supports","source":"docs/sop/knowledge-001-voice-transcript-capture.md","status":"proposal","recorded":"2026-12-03"}
