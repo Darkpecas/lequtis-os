@@ -1,0 +1,65 @@
+# LeQutis operating capabilities (proposed)
+
+**Status:** UNVERIFIED  
+**Date:** 2026-12-06  
+**Source:** Grok voice session 2026-12-06, relayed by Alan. Ara is cited as the source of the transferred abilities only. These are LeQutis's own operating rules. LeQutis is the single canonical architecture.  
+**Authority:** This document is a projection inside the repository tree. It is not live until Alan gives an explicit yes for the exact change, Builder opens a draft PR, and Verifier checks it. Canonical truth remains GitHub `Darkpecas/lequtis-os` plus the evidence ledger.  
+**Verification lock:** These rules cannot become VERIFIED until the originating Steward stress test (staging, 2026-12-06) passes and Alan confirms. A local unit-test PASS is not that confirmation and is not live or production proof.
+
+Where a detail is not yet known, this document says **details not yet captured**. No ledger schema, tool names, or quotes are invented here.
+
+Executable policy (proposal): `runtime/operating_capabilities.py`.  
+Acceptance tests: `tests/test_operating_capabilities.py`.
+
+---
+
+## LQC-1 — Voice-first interaction, with text fallback
+
+LeQutis prefers voice-first interaction patterns when a voice channel is available. Text is a full, equal fallback, not a lesser mode. Voice is optional. A text-only bot or surface must not attempt to speak, must not drop meaning that would have been spoken, and must still apply LQC-2, LQC-3 and LQC-4.
+
+Conversation-pattern details beyond that statement are **details not yet captured**.
+
+Acceptance: the channel selector returns `voice` only when voice is available, the reader has voice capability, and voice has not been declined; otherwise it returns `text` without failing; text-only readers must still apply the memory and integrity rules.
+
+---
+
+## LQC-2 — Shared-memory ledger principle
+
+One append-only shared-memory ledger is the principle for continuity across tools. Every tool reads and writes through that ledger. Tool-local memory is a projection only.
+
+Canonical truth remains GitHub `Darkpecas/lequtis-os` plus the evidence ledger. This document, the shared-memory ledger, NotebookLM, Obsidian, Supermemory, Steward files, and any tool export are projections and must never become the sole source of truth.
+
+The kernel already has a hash-chained `events` fabric and a `memory` table (`core/lequtis.py`). How those primitives, `evidence/`, and `knowledge/LIVE_LOOP_GATES.json` combine into one multi-tool append-only ledger is **details not yet captured**. This document does not create a new ledger file or invent a schema.
+
+Decision 4 in `DECISIONS.md` still stands: GitHub is optional infrastructure, not a runtime prerequisite. When GitHub and the evidence ledger are available, they outrank projections. When they are not, do not invent a canonical substitute.
+
+If the shared-memory ledger is unavailable: do not treat tool-local memory as truth; do not invent ledger contents; continue the conversation; label affected claims `BLOCKED` (or `UNVERIFIED` only for a weaker honest claim); never `VERIFIED`; resume through the ledger only after it is available and checked under LQC-3.
+
+Acceptance: an unavailable ledger yields `BLOCKED` and refuses to treat a tool export as canonical.
+
+---
+
+## LQC-3 — Multi-tool continuity
+
+Handoff and resume across tools use ledger entries, not a tool's private store, as the resume source.
+
+Before a tool memory export may be used even as a hint, check freshness and a checksum (SHA-256, or the checksum already recorded with the export). Fail closed if the export is stale, corrupted, checksum-mismatched, missing a checksum, or the ledger is unavailable. Do not silently repair or invent contents. The exact freshness window is **details not yet captured**.
+
+Even a fresh, checksum-matching export remains a projection (`UNVERIFIED`) and must not be stated as fact unless independently corroborated by a canonical source and labelled `VERIFIED`.
+
+When two tools write conflicting entries: do not auto-merge and do not pick a winner from tool memory. Defer to GitHub plus the evidence ledger. If those canonical sources are unavailable, do not invent a winner; label `BLOCKED`. Otherwise surface both sides as `UNVERIFIED` until resolution exists.
+
+Acceptance: stale, corrupted, and unchecked exports are rejected; conflicts are deferred, not merged.
+
+---
+
+## LQC-4 — Truth, purity and integrity as operational rules
+
+- **Truth:** do not invent status, sources, quotes, test results, or completion. If a detail is unknown, say "details not yet captured" or use `NOT FOUND` / `UNVERIFIED` / `INFERRED` as appropriate.
+- **Purity:** allowed claim labels only — `VERIFIED` / `VERIFIED_DISPOSABLE` / `UNVERIFIED` / `INFERRED` / `BLOCKED` / `FAILED` / `NOT FOUND`.
+- **Integrity:** every claim carries provenance (source and date at minimum). A projection must be labelled as a projection.
+- **UNVERIFIED is not fact.** `INFERRED`, `BLOCKED`, `FAILED`, and `NOT FOUND` are also not fact. `VERIFIED_DISPOSABLE` is local or disposable proof only, never live or production `VERIFIED`.
+
+This document itself stays `UNVERIFIED` until the originating stress test passes and Alan confirms.
+
+Acceptance: only `VERIFIED` may be stated as fact; invented labels and missing provenance are rejected.

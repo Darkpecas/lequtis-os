@@ -116,3 +116,22 @@ No arbitrary destructive system execution.
 ## Brahma Evo
 
 Brahma Evo is a research candidate only. Its licence forbids importing its source into LeQutis. Patterns may be independently reimplemented under LeQutis governance — never as a rival sovereign brain.
+
+## Operating capabilities (UNVERIFIED proposal)
+
+A proposed, not-yet-live set of LeQutis operating rules is in
+`docs/OPERATING_CAPABILITIES.md`. It covers voice-first interaction with
+text fallback, the shared-memory ledger principle, multi-tool continuity,
+and truth, purity and integrity as operational rules.
+
+**Status:** UNVERIFIED. **Source:** Grok voice session 2026-12-06, relayed
+by Alan (source citation only). These rules cannot become VERIFIED until
+the originating Steward stress test (staging, 2026-12-06) passes and Alan
+confirms. They must not be treated as a live kernel change. Applying them
+to this repository needs Alan's explicit yes for that exact change, then a
+Builder draft PR and a Verifier check.
+
+The shared-memory ledger is a principle. GitHub plus the evidence ledger
+stay canonical. This document is a projection. Details not yet captured
+are labelled as such.
+

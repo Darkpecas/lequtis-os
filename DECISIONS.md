@@ -8,3 +8,7 @@
 6. Accumulated knowledge and skills may eventually justify substantial architectural redesign.
 7. Self-improvement must be testable, observable and reversible.
 8. Never claim functionality without executable evidence.
+
+9. (UNVERIFIED proposal, 2026-12-06) LeQutis prefers voice-first interaction, with text as a full fallback. Voice is optional; text-only surfaces apply the memory and integrity rules only.
+10. (UNVERIFIED proposal, 2026-12-06) Continuity across tools uses one append-only shared-memory ledger in principle. GitHub and the evidence ledger stay canonical. Tool-local memory is a projection. If the ledger is unavailable, do not treat tool memory as truth; label BLOCKED or UNVERIFIED. Conflicting tool writes are not auto-merged; defer to GitHub plus the evidence ledger. If those canonical sources are unavailable, do not invent a winner; label BLOCKED. Freshness and checksum checks are required before using a tool export. Exact ledger schema and freshness window: details not yet captured. Decision 4 still stands: GitHub is not a runtime prerequisite.
+11. (UNVERIFIED proposal, 2026-12-06) Truth, purity and integrity are operational rules: no invented status, only the allowed claim labels, provenance on every claim, and UNVERIFIED must not be stated as fact. Source for 9–11: Grok voice session 2026-12-06, relayed by Alan. These decisions cannot become VERIFIED until the originating Steward stress test (staging, 2026-12-06) passes and Alan confirms. See `docs/OPERATING_CAPABILITIES.md`.
