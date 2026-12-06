@@ -73,11 +73,27 @@ def select_channel(
     voice_available: bool,
     voice_declined: bool = False,
     reader_has_voice: bool = True,
-) -> str:
-    """Return 'voice' or 'text'. Text is a full fallback, never an error."""
-    if voice_available and reader_has_voice and not voice_declined:
-        return "voice"
-    return "text"
+) -> dict[str, Any]:
+    """Return a channel choice. Text is a full fallback, never an error.
+
+    Caller-supplied flags must be real booleans. Anything else fails closed:
+    the safe text fallback is used and invalid_input is set.
+    """
+    flags = (
+        ("voice_available", voice_available),
+        ("voice_declined", voice_declined),
+        ("reader_has_voice", reader_has_voice),
+    )
+    bad = [name for name, value in flags if not _is_bool(value)]
+    if bad:
+        return {
+            "channel": "text",
+            "invalid_input": True,
+            "reason": "invalid " + ", ".join(name + " flag" for name in bad),
+        }
+    if voice_available is True and reader_has_voice is True and voice_declined is False:
+        return {"channel": "voice", "invalid_input": False, "reason": None}
+    return {"channel": "text", "invalid_input": False, "reason": None}
 
 
 def text_only_reader_obligations() -> dict[str, Any]:
@@ -152,8 +168,22 @@ def resolve_conflict(
     *,
     canonical_sources_available: bool = True,
 ) -> dict[str, Any]:
-    """Do not auto-merge. Defer to GitHub plus the evidence ledger."""
-    if not canonical_sources_available:
+    """Do not auto-merge. Defer to GitHub plus the evidence ledger.
+
+    canonical_sources_available must be a real boolean. Anything else is
+    held as BLOCKED rather than accepted.
+    """
+    if not _is_bool(canonical_sources_available):
+        return {
+            "merged": False,
+            "winner": None,
+            "defer_to": list(CANONICAL_SOURCES),
+            "status": "BLOCKED",
+            "reason": "invalid canonical_sources_available flag",
+            "sides": [entry_a, entry_b],
+            "may_state_as_fact": False,
+        }
+    if canonical_sources_available is not True:
         return {
             "merged": False,
             "winner": None,
@@ -174,10 +204,21 @@ def resolve_conflict(
     }
 
 
-def claim_may_be_stated_as_fact(status: str) -> bool:
+def claim_may_be_stated_as_fact(
+    status: str,
+    evidence: Any = None,
+    *,
+    evidence_ref: Any = None,
+) -> bool:
+    """VERIFIED may be stated as fact only with a non-empty evidence reference.
+
+    Without evidence (the default), the result is False even for VERIFIED.
+    """
     if status not in CLAIM_LABELS:
         raise PolicyError("invented status label: " + repr(status))
-    return status in FACT_STATUSES
+    if status not in FACT_STATUSES:
+        return False
+    return _nonempty_text(evidence) or _nonempty_text(evidence_ref)
 
 
 def disposable_proof_only(status: str) -> bool:
@@ -198,14 +239,25 @@ def require_provenance(claim: dict[str, Any]) -> dict[str, Any]:
         raise PolicyError("missing provenance: source")
     if not isinstance(date, str) or not date.strip():
         raise PolicyError("missing provenance: date")
-    # A bare self-labelled VERIFIED is not fact. Fact requires evidence.
-    may_state_as_fact = status in FACT_STATUSES and _has_nonempty_evidence(claim)
+    # Same rule as claim_may_be_stated_as_fact: VERIFIED is fact only with evidence.
+    may_state_as_fact = claim_may_be_stated_as_fact(
+        status,
+        evidence=claim.get("evidence"),
+        evidence_ref=claim.get("evidence_ref"),
+    )
+    if "is_projection" not in claim:
+        is_projection = status != "VERIFIED"
+    elif not _is_bool(claim.get("is_projection")):
+        # Fail closed: a non-bool flag cannot clear the projection label.
+        is_projection = True
+    else:
+        is_projection = claim.get("is_projection")
     return {
         "ok": True,
         "status": status,
         "may_state_as_fact": may_state_as_fact,
         "disposable_proof_only": disposable_proof_only(status),
-        "is_projection": bool(claim.get("is_projection", status != "VERIFIED")),
+        "is_projection": is_projection,
     }
 
 

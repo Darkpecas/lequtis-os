@@ -19,25 +19,24 @@ SOURCE = "Grok voice session 2026-12-06, relayed by Alan"
 
 class VoiceFirstTests(unittest.TestCase):
     def test_prefers_voice_when_available(self):
-        self.assertEqual(
-            OC.select_channel(voice_available=True, reader_has_voice=True),
-            "voice",
-        )
+        result = OC.select_channel(voice_available=True, reader_has_voice=True)
+        self.assertEqual(result["channel"], "voice")
+        self.assertFalse(result["invalid_input"])
 
     def test_text_fallback_when_voice_unavailable(self):
-        self.assertEqual(OC.select_channel(voice_available=False), "text")
+        result = OC.select_channel(voice_available=False)
+        self.assertEqual(result["channel"], "text")
+        self.assertFalse(result["invalid_input"])
 
     def test_text_fallback_when_voice_declined(self):
-        self.assertEqual(
-            OC.select_channel(voice_available=True, voice_declined=True),
-            "text",
-        )
+        result = OC.select_channel(voice_available=True, voice_declined=True)
+        self.assertEqual(result["channel"], "text")
+        self.assertFalse(result["invalid_input"])
 
     def test_text_only_reader_does_not_fail(self):
-        self.assertEqual(
-            OC.select_channel(voice_available=True, reader_has_voice=False),
-            "text",
-        )
+        result = OC.select_channel(voice_available=True, reader_has_voice=False)
+        self.assertEqual(result["channel"], "text")
+        self.assertFalse(result["invalid_input"])
         duties = OC.text_only_reader_obligations()
         self.assertTrue(duties["voice_optional"])
         self.assertFalse(duties["must_produce_audio"])
@@ -46,7 +45,26 @@ class VoiceFirstTests(unittest.TestCase):
         self.assertFalse(duties["drop_spoken_meaning"])
 
 
+
+    def test_non_bool_voice_declined_falls_back_to_text(self):
+        result = OC.select_channel(
+            voice_available=True, voice_declined=None, reader_has_voice=True
+        )
+        self.assertEqual(result["channel"], "text")
+        self.assertTrue(result["invalid_input"])
+        self.assertIn("voice_declined", result["reason"])
+
+    def test_truthy_non_bool_channel_flags_fall_back_to_text(self):
+        result = OC.select_channel(
+            voice_available=1, voice_declined=0, reader_has_voice=1
+        )
+        self.assertEqual(result["channel"], "text")
+        self.assertTrue(result["invalid_input"])
+        self.assertNotEqual(result["channel"], "voice")
+
+
 class LedgerFallbackTests(unittest.TestCase):
+
     def test_unavailable_ledger_is_blocked_not_invented(self):
         result = OC.ledger_unavailable_fallback()
         self.assertFalse(result["canonical_ok"])
@@ -150,7 +168,22 @@ class ConflictTests(unittest.TestCase):
         self.assertFalse(result["may_state_as_fact"])
 
 
+    def test_non_bool_canonical_sources_flag_is_held(self):
+        for value in ("false", 1, None, 0, "true"):
+            result = OC.resolve_conflict(
+                {"v": 1}, {"v": 2}, canonical_sources_available=value
+            )
+            self.assertFalse(result["merged"], value)
+            self.assertIsNone(result["winner"])
+            self.assertEqual(result["status"], "BLOCKED")
+            self.assertFalse(result["may_state_as_fact"])
+            self.assertEqual(
+                result["reason"], "invalid canonical_sources_available flag"
+            )
+
+
 class IntegrityTests(unittest.TestCase):
+
     def test_unverified_is_not_fact(self):
         for label in (
             "UNVERIFIED",
@@ -163,9 +196,34 @@ class IntegrityTests(unittest.TestCase):
             self.assertFalse(OC.claim_may_be_stated_as_fact(label), label)
 
     def test_only_verified_is_fact(self):
-        self.assertTrue(OC.claim_may_be_stated_as_fact("VERIFIED"))
+        self.assertFalse(OC.claim_may_be_stated_as_fact("VERIFIED"))
+        self.assertFalse(OC.claim_may_be_stated_as_fact("VERIFIED", evidence=""))
+        self.assertFalse(OC.claim_may_be_stated_as_fact("VERIFIED", evidence="   "))
+        self.assertTrue(
+            OC.claim_may_be_stated_as_fact(
+                "VERIFIED", evidence="unit test on bed6e23"
+            )
+        )
+        self.assertTrue(
+            OC.claim_may_be_stated_as_fact(
+                "VERIFIED", evidence_ref="unit test on bed6e23"
+            )
+        )
         self.assertFalse(OC.claim_may_be_stated_as_fact("VERIFIED_DISPOSABLE"))
+        self.assertFalse(
+            OC.claim_may_be_stated_as_fact(
+                "VERIFIED_DISPOSABLE", evidence="unit test on bed6e23"
+            )
+        )
         self.assertTrue(OC.disposable_proof_only("VERIFIED_DISPOSABLE"))
+
+    def test_claim_may_be_stated_as_fact_requires_evidence(self):
+        self.assertFalse(OC.claim_may_be_stated_as_fact("VERIFIED"))
+        self.assertTrue(
+            OC.claim_may_be_stated_as_fact(
+                "VERIFIED", evidence="tests/test_operating_capabilities.py"
+            )
+        )
 
     def test_invented_label_rejected(self):
         with self.assertRaises(OC.PolicyError):
@@ -265,6 +323,18 @@ class IntegrityTests(unittest.TestCase):
         )
         self.assertTrue(result["ok"])
         self.assertEqual(result["status"], "CONTRADICTED")
+        self.assertFalse(result["may_state_as_fact"])
+
+    def test_non_bool_is_projection_fails_closed(self):
+        result = OC.require_provenance(
+            {
+                "status": "UNVERIFIED",
+                "source": SOURCE,
+                "date": "2026-12-06",
+                "is_projection": "false",
+            }
+        )
+        self.assertTrue(result["is_projection"])
         self.assertFalse(result["may_state_as_fact"])
 
 

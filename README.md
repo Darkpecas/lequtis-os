@@ -129,8 +129,11 @@ by Alan (source citation only). These rules cannot become VERIFIED until
 the originating Steward stress test (staging, 2026-12-06) passes and Alan
 confirms. They must not be treated as a live kernel change. Applying them
 to this repository needs Alan's explicit yes for that exact change, then a
-Builder draft PR and a Verifier check.
+Builder draft PR and a Verifier check. Production changes still need the
+SOP v2.5 triple gate (LeQutisOS + TBQ + Alan).
 
 The shared-memory ledger is a principle. GitHub plus the evidence ledger
-stay canonical. This document is a projection. Details not yet captured
-are labelled as such.
+stay canonical. Tool-export checks compare the supplied checksum strings
+and freshness flags; they do not yet compute a SHA-256 or measure age.
+This document is a projection. Details not yet captured are labelled as
+such.
