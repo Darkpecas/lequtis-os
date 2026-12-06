@@ -158,6 +158,7 @@ class IntegrityTests(unittest.TestCase):
             "BLOCKED",
             "FAILED",
             "NOT FOUND",
+            "CONTRADICTED",
         ):
             self.assertFalse(OC.claim_may_be_stated_as_fact(label), label)
 
@@ -197,21 +198,137 @@ class IntegrityTests(unittest.TestCase):
         self.assertFalse(OC.projection_is_canonical())
 
     def test_verification_lock_needs_stress_test_and_alan(self):
+        evidence = "Steward staging stress test 2026-12-06 plus Alan confirmation"
         self.assertFalse(
             OC.verification_lock_satisfied(
-                stress_test_passed=True, alan_confirmed=False
+                stress_test_passed=True, alan_confirmed=False, evidence=evidence
             )
         )
         self.assertFalse(
             OC.verification_lock_satisfied(
-                stress_test_passed=False, alan_confirmed=True
+                stress_test_passed=False, alan_confirmed=True, evidence=evidence
             )
         )
-        self.assertTrue(
+        self.assertFalse(
             OC.verification_lock_satisfied(
                 stress_test_passed=True, alan_confirmed=True
             )
         )
+        self.assertFalse(
+            OC.verification_lock_satisfied(
+                stress_test_passed=True, alan_confirmed=True, evidence="   "
+            )
+        )
+        self.assertFalse(
+            OC.verification_lock_satisfied(
+                stress_test_passed="yes", alan_confirmed="yes", evidence=evidence
+            )
+        )
+        self.assertTrue(
+            OC.verification_lock_satisfied(
+                stress_test_passed=True, alan_confirmed=True, evidence=evidence
+            )
+        )
+
+    def test_verified_without_evidence_is_not_fact(self):
+        result = OC.require_provenance(
+            {
+                "status": "VERIFIED",
+                "source": SOURCE,
+                "date": "2026-12-06",
+            }
+        )
+        self.assertTrue(result["ok"])
+        self.assertFalse(result["may_state_as_fact"])
+
+    def test_verified_with_evidence_may_be_fact(self):
+        result = OC.require_provenance(
+            {
+                "status": "VERIFIED",
+                "source": SOURCE,
+                "date": "2026-12-06",
+                "evidence": "tests/test_operating_capabilities.py on 5edb3e8",
+            }
+        )
+        self.assertTrue(result["ok"])
+        self.assertTrue(result["may_state_as_fact"])
+
+    def test_contradicted_is_accepted_and_not_fact(self):
+        self.assertIn("CONTRADICTED", OC.CLAIM_LABELS)
+        self.assertFalse(OC.claim_may_be_stated_as_fact("CONTRADICTED"))
+        result = OC.require_provenance(
+            {
+                "status": "CONTRADICTED",
+                "source": SOURCE,
+                "date": "2026-12-06",
+            }
+        )
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["status"], "CONTRADICTED")
+        self.assertFalse(result["may_state_as_fact"])
+
+
+class ExportFlagAndChecksumStrictnessTests(unittest.TestCase):
+    def _ok_kwargs(self, **overrides):
+        values = {
+            "checksum": "deadbeef",
+            "expected_checksum": "deadbeef",
+            "stale": False,
+            "corrupted": False,
+            "ledger_available": True,
+        }
+        values.update(overrides)
+        return values
+
+    def test_non_bool_stale_fails_closed(self):
+        result = OC.export_is_usable(**self._ok_kwargs(stale=None))
+        self.assertFalse(result["usable"])
+        self.assertEqual(result["status"], "BLOCKED")
+        self.assertFalse(result["may_state_as_fact"])
+        self.assertEqual(result["reason"], "invalid stale flag")
+
+    def test_non_bool_corrupted_fails_closed(self):
+        result = OC.export_is_usable(**self._ok_kwargs(corrupted=None))
+        self.assertFalse(result["usable"])
+        self.assertEqual(result["status"], "BLOCKED")
+        self.assertFalse(result["may_state_as_fact"])
+        self.assertEqual(result["reason"], "invalid corrupted flag")
+
+    def test_non_bool_ledger_available_fails_closed(self):
+        result = OC.export_is_usable(**self._ok_kwargs(ledger_available="false"))
+        self.assertFalse(result["usable"])
+        self.assertEqual(result["status"], "BLOCKED")
+        self.assertFalse(result["may_state_as_fact"])
+        self.assertEqual(result["reason"], "invalid ledger_available flag")
+
+    def test_whitespace_checksum_fails_closed(self):
+        result = OC.export_is_usable(
+            **self._ok_kwargs(checksum="   ", expected_checksum="   ")
+        )
+        self.assertFalse(result["usable"])
+        self.assertEqual(result["reason"], "checksum failed")
+
+    def test_non_string_checksum_fails_closed(self):
+        result = OC.export_is_usable(
+            **self._ok_kwargs(checksum=1, expected_checksum=1)
+        )
+        self.assertFalse(result["usable"])
+        self.assertEqual(result["reason"], "checksum failed")
+
+    def test_checksum_compare_is_case_sensitive(self):
+        result = OC.export_is_usable(
+            **self._ok_kwargs(checksum="Deadbeef", expected_checksum="deadbeef")
+        )
+        self.assertFalse(result["usable"])
+        self.assertEqual(result["reason"], "checksum failed")
+
+    def test_matching_nonempty_string_checksum_still_usable(self):
+        result = OC.export_is_usable(**self._ok_kwargs())
+        self.assertTrue(result["usable"])
+        self.assertEqual(result["status"], "UNVERIFIED")
+        self.assertFalse(result["may_state_as_fact"])
+
+
 
 
 if __name__ == "__main__":

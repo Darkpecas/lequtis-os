@@ -134,4 +134,3 @@ Builder draft PR and a Verifier check.
 The shared-memory ledger is a principle. GitHub plus the evidence ledger
 stay canonical. This document is a projection. Details not yet captured
 are labelled as such.
-

@@ -28,6 +28,7 @@ CLAIM_LABELS = (
     "BLOCKED",
     "FAILED",
     "NOT FOUND",
+    "CONTRADICTED",
 )
 
 CANONICAL_SOURCES = (
@@ -41,6 +42,30 @@ DISPOSABLE_ONLY = frozenset({"VERIFIED_DISPOSABLE"})
 
 class PolicyError(ValueError):
     """A request violated an operating rule."""
+
+
+def _is_bool(value: Any) -> bool:
+    return isinstance(value, bool)
+
+
+def _nonempty_text(value: Any) -> bool:
+    return isinstance(value, str) and bool(value.strip())
+
+
+def _has_nonempty_evidence(claim: dict[str, Any]) -> bool:
+    for key in ("evidence", "evidence_ref"):
+        if _nonempty_text(claim.get(key)):
+            return True
+    return False
+
+
+def _blocked(reason: str) -> dict[str, Any]:
+    return {
+        "usable": False,
+        "status": "BLOCKED",
+        "reason": reason,
+        "may_state_as_fact": False,
+    }
 
 
 def select_channel(
@@ -91,39 +116,32 @@ def export_is_usable(
     """Fail closed on a stale, corrupted, or unchecked tool memory export.
 
     A passing export is still a projection (UNVERIFIED) and is not fact.
+
+    This function does not hash export content or measure age. It requires
+    a non-empty string checksum that exactly matches the expected checksum,
+    and it requires stale, corrupted, and ledger_available to be real
+    booleans. Anything else fails closed.
     """
-    if not ledger_available:
-        return {
-            "usable": False,
-            "status": "BLOCKED",
-            "reason": "ledger unavailable",
-            "may_state_as_fact": False,
-        }
-    if stale:
-        return {
-            "usable": False,
-            "status": "BLOCKED",
-            "reason": "stale export",
-            "may_state_as_fact": False,
-        }
-    if corrupted:
-        return {
-            "usable": False,
-            "status": "BLOCKED",
-            "reason": "corrupted export",
-            "may_state_as_fact": False,
-        }
-    if not checksum or not expected_checksum or checksum != expected_checksum:
-        return {
-            "usable": False,
-            "status": "BLOCKED",
-            "reason": "checksum failed",
-            "may_state_as_fact": False,
-        }
+    if not _is_bool(ledger_available):
+        return _blocked("invalid ledger_available flag")
+    if ledger_available is not True:
+        return _blocked("ledger unavailable")
+    if not _is_bool(stale):
+        return _blocked("invalid stale flag")
+    if stale is True:
+        return _blocked("stale export")
+    if not _is_bool(corrupted):
+        return _blocked("invalid corrupted flag")
+    if corrupted is True:
+        return _blocked("corrupted export")
+    if not _nonempty_text(checksum) or not _nonempty_text(expected_checksum):
+        return _blocked("checksum failed")
+    if checksum != expected_checksum:
+        return _blocked("checksum failed")
     return {
         "usable": True,
         "status": "UNVERIFIED",
-        "reason": "export matches checksum and freshness; still a projection",
+        "reason": "export matches checksum and freshness flags; still a projection",
         "may_state_as_fact": False,
     }
 
@@ -180,10 +198,12 @@ def require_provenance(claim: dict[str, Any]) -> dict[str, Any]:
         raise PolicyError("missing provenance: source")
     if not isinstance(date, str) or not date.strip():
         raise PolicyError("missing provenance: date")
+    # A bare self-labelled VERIFIED is not fact. Fact requires evidence.
+    may_state_as_fact = status in FACT_STATUSES and _has_nonempty_evidence(claim)
     return {
         "ok": True,
         "status": status,
-        "may_state_as_fact": claim_may_be_stated_as_fact(status),
+        "may_state_as_fact": may_state_as_fact,
         "disposable_proof_only": disposable_proof_only(status),
         "is_projection": bool(claim.get("is_projection", status != "VERIFIED")),
     }
@@ -194,6 +214,24 @@ def projection_is_canonical() -> bool:
     return False
 
 
-def verification_lock_satisfied(*, stress_test_passed: bool, alan_confirmed: bool) -> bool:
-    """This proposal becomes VERIFIED only after both conditions are true."""
-    return bool(stress_test_passed) and bool(alan_confirmed)
+def verification_lock_satisfied(
+    *,
+    stress_test_passed: bool,
+    alan_confirmed: bool,
+    evidence: str | None = None,
+) -> bool:
+    """This proposal becomes VERIFIED only after both conditions are true
+    and a non-empty evidence reference is supplied.
+
+    A local unit-test PASS is not that confirmation. This function cannot
+    itself witness Alan's confirmation; it only accepts the boolean True
+    (not other truthy values) plus evidence. Production changes still need
+    the SOP v2.5 triple gate (LeQutisOS + TBQ + Alan).
+    """
+    if stress_test_passed is not True:
+        return False
+    if alan_confirmed is not True:
+        return False
+    if not _nonempty_text(evidence):
+        return False
+    return True

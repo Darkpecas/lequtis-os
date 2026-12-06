@@ -1,14 +1,15 @@
 # LeQutis operating capabilities (proposed)
 
-**Status:** UNVERIFIED  
-**Date:** 2026-12-06  
-**Source:** Grok voice session 2026-12-06, relayed by Alan. Ara is cited as the source of the transferred abilities only. These are LeQutis's own operating rules. LeQutis is the single canonical architecture.  
-**Authority:** This document is a projection inside the repository tree. It is not live until Alan gives an explicit yes for the exact change, Builder opens a draft PR, and Verifier checks it. Canonical truth remains GitHub `Darkpecas/lequtis-os` plus the evidence ledger.  
+**Status:** UNVERIFIED
+**Date:** 2026-12-06
+**Source:** Grok voice session 2026-12-06, relayed by Alan. Ara is cited as the source of the transferred abilities only. These are LeQutis's own operating rules. LeQutis is the single canonical architecture.
+**Authority:** This document is a projection inside the repository tree. It is not live until Alan gives an explicit yes for the exact change, Builder opens a draft PR, and Verifier checks it. Canonical truth remains GitHub `Darkpecas/lequtis-os` plus the evidence ledger.
 **Verification lock:** These rules cannot become VERIFIED until the originating Steward stress test (staging, 2026-12-06) passes and Alan confirms. A local unit-test PASS is not that confirmation and is not live or production proof.
+Production changes still need the SOP v2.5 triple gate (LeQutisOS + TBQ + Alan).
 
 Where a detail is not yet known, this document says **details not yet captured**. No ledger schema, tool names, or quotes are invented here.
 
-Executable policy (proposal): `runtime/operating_capabilities.py`.  
+Executable policy (proposal): `runtime/operating_capabilities.py`.
 Acceptance tests: `tests/test_operating_capabilities.py`.
 
 ---
@@ -43,7 +44,7 @@ Acceptance: an unavailable ledger yields `BLOCKED` and refuses to treat a tool e
 
 Handoff and resume across tools use ledger entries, not a tool's private store, as the resume source.
 
-Before a tool memory export may be used even as a hint, check freshness and a checksum (SHA-256, or the checksum already recorded with the export). Fail closed if the export is stale, corrupted, checksum-mismatched, missing a checksum, or the ledger is unavailable. Do not silently repair or invent contents. The exact freshness window is **details not yet captured**.
+Before a tool memory export may be used even as a hint, require a non-empty checksum that exactly matches the recorded expected checksum, and fail closed if the export is flagged stale or corrupted, if either checksum is missing or not a non-empty string, or if the ledger is unavailable. This policy compares the supplied checksum strings and the supplied freshness flags; it does not itself hash the export or measure its age. Computing a SHA-256 of the content and the exact freshness window are **details not yet captured**. Do not silently repair or invent contents.
 
 Even a fresh, checksum-matching export remains a projection (`UNVERIFIED`) and must not be stated as fact unless independently corroborated by a canonical source and labelled `VERIFIED`.
 
@@ -56,10 +57,10 @@ Acceptance: stale, corrupted, and unchecked exports are rejected; conflicts are 
 ## LQC-4 — Truth, purity and integrity as operational rules
 
 - **Truth:** do not invent status, sources, quotes, test results, or completion. If a detail is unknown, say "details not yet captured" or use `NOT FOUND` / `UNVERIFIED` / `INFERRED` as appropriate.
-- **Purity:** allowed claim labels only — `VERIFIED` / `VERIFIED_DISPOSABLE` / `UNVERIFIED` / `INFERRED` / `BLOCKED` / `FAILED` / `NOT FOUND`.
-- **Integrity:** every claim carries provenance (source and date at minimum). A projection must be labelled as a projection.
-- **UNVERIFIED is not fact.** `INFERRED`, `BLOCKED`, `FAILED`, and `NOT FOUND` are also not fact. `VERIFIED_DISPOSABLE` is local or disposable proof only, never live or production `VERIFIED`.
+- **Purity:** allowed claim labels only — `VERIFIED` / `VERIFIED_DISPOSABLE` / `UNVERIFIED` / `INFERRED` / `BLOCKED` / `FAILED` / `NOT FOUND` / `CONTRADICTED`.
+- **Integrity:** every claim carries provenance (source and date at minimum). A projection must be labelled as a projection. `VERIFIED` may be stated as fact only when a non-empty evidence reference is also present; a bare self-labelled `VERIFIED` is not fact.
+- **UNVERIFIED is not fact.** `INFERRED`, `BLOCKED`, `FAILED`, `NOT FOUND`, and `CONTRADICTED` are also not fact. `VERIFIED_DISPOSABLE` is local or disposable proof only, never live or production `VERIFIED`.
 
 This document itself stays `UNVERIFIED` until the originating stress test passes and Alan confirms.
 
-Acceptance: only `VERIFIED` may be stated as fact; invented labels and missing provenance are rejected.
+Acceptance: only `VERIFIED` with evidence may be stated as fact; invented labels and missing provenance are rejected.

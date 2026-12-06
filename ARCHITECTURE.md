@@ -46,4 +46,3 @@ operational rules. Canonical truth remains GitHub and the evidence ledger.
 Source: Grok voice session 2026-12-06, relayed by Alan. These rules are
 not live until Alan confirms after the originating stress test. Details
 not yet captured (including the ledger schema) are not invented here.
-
