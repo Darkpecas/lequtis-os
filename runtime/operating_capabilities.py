@@ -68,42 +68,138 @@ def _blocked(reason: str) -> dict[str, Any]:
     }
 
 
+def _channel_result(
+    *,
+    channels: list[str],
+    voice_required: bool,
+    voice_produced: bool,
+    invalid_input: bool,
+    reason: str | None,
+    status: str | None,
+) -> dict[str, Any]:
+    produced = voice_produced is True
+    return {
+        "channels": list(channels),
+        "voice_required": voice_required is True,
+        "voice_produced": produced,
+        "invalid_input": invalid_input is True,
+        "reason": reason,
+        "status": status,
+        "may_claim_audio_sent": produced,
+        "must_state_voice_failure": (voice_required is True) and not produced,
+    }
+
+
 def select_channel(
     *,
     voice_available: bool,
     voice_declined: bool = False,
     reader_has_voice: bool = True,
+    reply_to_alan: bool = True,
 ) -> dict[str, Any]:
-    """Return a channel choice. Text is a full fallback, never an error.
+    """Choose channels for a reply.
 
-    Caller-supplied flags must be real booleans. Anything else fails closed:
-    the safe text fallback is used and invalid_input is set.
+    Replies to Alan require a voice memo alongside the text. Text always
+    goes too, as the record. If voice cannot be produced, the text is
+    still sent, the failure is labelled FAILED or BLOCKED, and the reply
+    must not claim that audio was sent.
+
+    Caller-supplied flags must be real booleans. Anything else fails
+    closed: text only, invalid_input set, and no claim that audio was sent.
     """
     flags = (
         ("voice_available", voice_available),
         ("voice_declined", voice_declined),
         ("reader_has_voice", reader_has_voice),
+        ("reply_to_alan", reply_to_alan),
     )
     bad = [name for name, value in flags if not _is_bool(value)]
     if bad:
-        return {
-            "channel": "text",
-            "invalid_input": True,
-            "reason": "invalid " + ", ".join(name + " flag" for name in bad),
-        }
-    if voice_available is True and reader_has_voice is True and voice_declined is False:
-        return {"channel": "voice", "invalid_input": False, "reason": None}
-    return {"channel": "text", "invalid_input": False, "reason": None}
+        return _channel_result(
+            channels=["text"],
+            voice_required=True,
+            voice_produced=False,
+            invalid_input=True,
+            reason="invalid " + ", ".join(name + " flag" for name in bad),
+            status="BLOCKED",
+        )
+    # For Alan, voice is required and is not waived by voice_declined.
+    can_produce = voice_available is True and reader_has_voice is True
+    if reply_to_alan is True:
+        if can_produce:
+            return _channel_result(
+                channels=["voice", "text"],
+                voice_required=True,
+                voice_produced=True,
+                invalid_input=False,
+                reason=None,
+                status=None,
+            )
+        if voice_available is not True:
+            reason = "voice unavailable"
+            status = "BLOCKED"
+        elif reader_has_voice is not True:
+            reason = "reader has no voice capability"
+            status = "BLOCKED"
+        else:
+            reason = "voice not produced"
+            status = "FAILED"
+        return _channel_result(
+            channels=["text"],
+            voice_required=True,
+            voice_produced=False,
+            invalid_input=False,
+            reason=reason,
+            status=status,
+        )
+    # Non-Alan replies: text is always the record; voice is optional.
+    if can_produce and voice_declined is False:
+        return _channel_result(
+            channels=["voice", "text"],
+            voice_required=False,
+            voice_produced=True,
+            invalid_input=False,
+            reason=None,
+            status=None,
+        )
+    return _channel_result(
+        channels=["text"],
+        voice_required=False,
+        voice_produced=False,
+        invalid_input=False,
+        reason=None,
+        status=None,
+    )
 
 
-def text_only_reader_obligations() -> dict[str, Any]:
+def text_only_reader_obligations(*, reply_to_alan: bool = True) -> dict[str, Any]:
     """What a bot with no voice capability must still do."""
+    if not _is_bool(reply_to_alan) or reply_to_alan is True:
+        # Fail closed: treat an invalid flag as a reply to Alan.
+        return {
+            "channels": ["text"],
+            "voice_required": True,
+            "voice_produced": False,
+            "voice_optional": False,
+            "must_produce_audio": True,
+            "must_state_voice_failure": True,
+            "status": "BLOCKED",
+            "may_claim_audio_sent": False,
+            "must_apply_memory_rules": True,
+            "must_apply_integrity_rules": True,
+            "drop_spoken_meaning": False,
+        }
     return {
-        "channel": "text",
+        "channels": ["text"],
+        "voice_required": False,
+        "voice_produced": False,
+        "voice_optional": True,
+        "must_produce_audio": False,
+        "must_state_voice_failure": False,
+        "status": None,
+        "may_claim_audio_sent": False,
         "must_apply_memory_rules": True,
         "must_apply_integrity_rules": True,
-        "must_produce_audio": False,
-        "voice_optional": True,
         "drop_spoken_meaning": False,
     }
 

@@ -18,49 +18,95 @@ SOURCE = "Grok voice session 2026-12-06, relayed by Alan"
 
 
 class VoiceFirstTests(unittest.TestCase):
+    def test_voice_required_for_replies_to_alan(self):
+        result = OC.select_channel(
+            voice_available=True, reader_has_voice=True, reply_to_alan=True
+        )
+        self.assertEqual(result["channels"], ["voice", "text"])
+        self.assertTrue(result["voice_required"])
+        self.assertTrue(result["voice_produced"])
+        self.assertTrue(result["may_claim_audio_sent"])
+        self.assertFalse(result["must_state_voice_failure"])
+        self.assertFalse(result["invalid_input"])
+        self.assertIsNone(result["status"])
+        # Default is a reply to Alan.
+        defaulted = OC.select_channel(voice_available=True, reader_has_voice=True)
+        self.assertEqual(defaulted["channels"], ["voice", "text"])
+        self.assertTrue(defaulted["voice_required"])
+
     def test_prefers_voice_when_available(self):
         result = OC.select_channel(voice_available=True, reader_has_voice=True)
-        self.assertEqual(result["channel"], "voice")
+        self.assertEqual(result["channels"], ["voice", "text"])
+        self.assertTrue(result["voice_produced"])
+        self.assertFalse(result["invalid_input"])
+
+    def test_unavailable_voice_is_honest_and_keeps_text(self):
+        result = OC.select_channel(voice_available=False, reply_to_alan=True)
+        self.assertEqual(result["channels"], ["text"])
+        self.assertIn("text", result["channels"])
+        self.assertTrue(result["voice_required"])
+        self.assertFalse(result["voice_produced"])
+        self.assertFalse(result["may_claim_audio_sent"])
+        self.assertTrue(result["must_state_voice_failure"])
+        self.assertIn(result["status"], ("BLOCKED", "FAILED"))
+        self.assertEqual(result["reason"], "voice unavailable")
         self.assertFalse(result["invalid_input"])
 
     def test_text_fallback_when_voice_unavailable(self):
         result = OC.select_channel(voice_available=False)
-        self.assertEqual(result["channel"], "text")
+        self.assertEqual(result["channels"], ["text"])
+        self.assertFalse(result["voice_produced"])
+        self.assertFalse(result["may_claim_audio_sent"])
         self.assertFalse(result["invalid_input"])
 
-    def test_text_fallback_when_voice_declined(self):
-        result = OC.select_channel(voice_available=True, voice_declined=True)
-        self.assertEqual(result["channel"], "text")
+    def test_voice_still_required_when_declined_for_alan(self):
+        result = OC.select_channel(
+            voice_available=True, voice_declined=True, reader_has_voice=True
+        )
+        self.assertEqual(result["channels"], ["voice", "text"])
+        self.assertTrue(result["voice_required"])
+        self.assertTrue(result["voice_produced"])
         self.assertFalse(result["invalid_input"])
 
-    def test_text_only_reader_does_not_fail(self):
+    def test_text_only_reader_is_honest_for_alan(self):
         result = OC.select_channel(voice_available=True, reader_has_voice=False)
-        self.assertEqual(result["channel"], "text")
+        self.assertEqual(result["channels"], ["text"])
+        self.assertTrue(result["voice_required"])
+        self.assertFalse(result["voice_produced"])
+        self.assertFalse(result["may_claim_audio_sent"])
+        self.assertTrue(result["must_state_voice_failure"])
+        self.assertEqual(result["status"], "BLOCKED")
         self.assertFalse(result["invalid_input"])
         duties = OC.text_only_reader_obligations()
-        self.assertTrue(duties["voice_optional"])
-        self.assertFalse(duties["must_produce_audio"])
+        self.assertFalse(duties["voice_optional"])
+        self.assertTrue(duties["must_produce_audio"])
+        self.assertTrue(duties["voice_required"])
+        self.assertFalse(duties["may_claim_audio_sent"])
+        self.assertTrue(duties["must_state_voice_failure"])
+        self.assertEqual(duties["status"], "BLOCKED")
         self.assertTrue(duties["must_apply_memory_rules"])
         self.assertTrue(duties["must_apply_integrity_rules"])
         self.assertFalse(duties["drop_spoken_meaning"])
-
-
 
     def test_non_bool_voice_declined_falls_back_to_text(self):
         result = OC.select_channel(
             voice_available=True, voice_declined=None, reader_has_voice=True
         )
-        self.assertEqual(result["channel"], "text")
+        self.assertEqual(result["channels"], ["text"])
         self.assertTrue(result["invalid_input"])
+        self.assertFalse(result["voice_produced"])
+        self.assertFalse(result["may_claim_audio_sent"])
         self.assertIn("voice_declined", result["reason"])
 
     def test_truthy_non_bool_channel_flags_fall_back_to_text(self):
         result = OC.select_channel(
             voice_available=1, voice_declined=0, reader_has_voice=1
         )
-        self.assertEqual(result["channel"], "text")
+        self.assertEqual(result["channels"], ["text"])
         self.assertTrue(result["invalid_input"])
-        self.assertNotEqual(result["channel"], "voice")
+        self.assertFalse(result["voice_produced"])
+        self.assertFalse(result["may_claim_audio_sent"])
+        self.assertNotIn("voice", result["channels"])
 
 
 class LedgerFallbackTests(unittest.TestCase):
@@ -336,6 +382,30 @@ class IntegrityTests(unittest.TestCase):
         )
         self.assertTrue(result["is_projection"])
         self.assertFalse(result["may_state_as_fact"])
+
+    def test_default_is_projection_when_key_omitted(self):
+        unverified = OC.require_provenance(
+            {
+                "status": "UNVERIFIED",
+                "source": SOURCE,
+                "date": "2026-12-06",
+            }
+        )
+        self.assertNotIn("is_projection", {
+            "status": "UNVERIFIED",
+            "source": SOURCE,
+            "date": "2026-12-06",
+        })
+        self.assertTrue(unverified["is_projection"])
+        verified = OC.require_provenance(
+            {
+                "status": "VERIFIED",
+                "source": SOURCE,
+                "date": "2026-12-06",
+                "evidence": "unit test on b6b6c17",
+            }
+        )
+        self.assertFalse(verified["is_projection"])
 
 
 class ExportFlagAndChecksumStrictnessTests(unittest.TestCase):

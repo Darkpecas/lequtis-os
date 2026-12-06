@@ -14,13 +14,15 @@ Acceptance tests: `tests/test_operating_capabilities.py`.
 
 ---
 
-## LQC-1 — Voice-first interaction, with text fallback
+## LQC-1 — Voice memo with every reply to Alan, plus the text record
 
-LeQutis prefers voice-first interaction patterns when a voice channel is available. Text is a full, equal fallback, not a lesser mode. Voice is optional. A text-only bot or surface must not attempt to speak, must not drop meaning that would have been spoken, and must still apply LQC-2, LQC-3 and LQC-4.
+Every reply to Alan includes a voice memo (the same answer read aloud) alongside the text. Text always goes too, as the record. Voice is required for replies to Alan, not optional. Source: Alan, 2026-12-06, "Always provide audio also."
+
+If voice cannot be produced, the text reply is still sent. The reply must say honestly that audio was not sent, labelled `FAILED` or `BLOCKED`, and must not claim that audio was sent. A text-only surface must not drop meaning that would have been spoken and must still apply LQC-2, LQC-3 and LQC-4.
 
 Conversation-pattern details beyond that statement are **details not yet captured**.
 
-Acceptance: the channel selector returns `voice` only when voice is available, the reader has voice capability, and voice has not been declined; otherwise it returns `text` without failing; text-only readers must still apply the memory and integrity rules.
+Acceptance: `select_channel` returns a dict with `channels`, `voice_required`, `voice_produced`, `invalid_input`, `reason`, `status`, `may_claim_audio_sent`, and `must_state_voice_failure`. For replies to Alan, `voice_required` is true. When voice can be produced, `channels` is `["voice", "text"]` and `voice_produced` is true. If voice is unavailable or cannot be produced, `channels` is `["text"]`, `voice_produced` is false, `may_claim_audio_sent` is false, and `status` is `BLOCKED` or `FAILED`. Non-boolean flags fail closed: `channels` is `["text"]`, `invalid_input` is true, and audio must not be claimed. Text-only surfaces still apply the memory and integrity rules, and must not claim audio was sent if they cannot produce it.
 
 ---
 

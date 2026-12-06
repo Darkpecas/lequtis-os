@@ -38,7 +38,8 @@ experience
 The current architecture is deliberately evolutionary.
 
 Operating capabilities (UNVERIFIED proposal): see
-`docs/OPERATING_CAPABILITIES.md`. Voice-first with text fallback; one
+`docs/OPERATING_CAPABILITIES.md`. Every reply to Alan includes a voice
+memo alongside the text; one
 append-only shared-memory ledger as the continuity principle (tool-local
 memory is a projection); multi-tool handoff and resume through that ledger
 by comparing supplied checksum strings and freshness flags (the policy

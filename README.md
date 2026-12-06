@@ -120,9 +120,10 @@ Brahma Evo is a research candidate only. Its licence forbids importing its sourc
 ## Operating capabilities (UNVERIFIED proposal)
 
 A proposed, not-yet-live set of LeQutis operating rules is in
-`docs/OPERATING_CAPABILITIES.md`. It covers voice-first interaction with
-text fallback, the shared-memory ledger principle, multi-tool continuity,
-and truth, purity and integrity as operational rules.
+`docs/OPERATING_CAPABILITIES.md`. It covers a voice memo with every
+reply to Alan alongside the text, the shared-memory ledger principle,
+multi-tool continuity, and truth, purity and integrity as operational
+rules.
 
 **Status:** UNVERIFIED. **Source:** Grok voice session 2026-12-06, relayed
 by Alan (source citation only). These rules cannot become VERIFIED until
