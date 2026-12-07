@@ -1,20 +1,87 @@
 name: LeQutis independent review
 on:
-  # Trusted workflow definition comes from the base branch, not a PR merge ref.
-  pull_request_target:
-    types: [opened, synchronize, reopened, ready_for_review]
+  # pull_request_target is blocked on this public repository (startup_failure
+  # before any job). workflow_run reads this file from the default branch, so
+  # the secret and the reviewer stay off the pull request head. Do not checkout
+  # or execute that head.
+  workflow_run:
+    workflows: ["LeQutis independent review request"]
+    types: [completed]
 permissions:
   contents: read
-  pull-requests: write
 jobs:
   review:
+    if: github.event_name == 'workflow_run' && github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: write
     steps:
+      - name: Resolve the pull request from the trusted event
+        id: pr
+        env:
+          EVENT_PR: ${{ github.event.workflow_run.pull_requests[0].number }}
+          EVENT_BASE: ${{ github.event.workflow_run.pull_requests[0].base.sha }}
+          EVENT_HEAD: ${{ github.event.workflow_run.pull_requests[0].head.sha }}
+          RUN_HEAD: ${{ github.event.workflow_run.head_sha }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, os, re, subprocess, sys
+
+          def gh(path):
+              proc = subprocess.run(
+                  ["gh", "api", path],
+                  check=True,
+                  text=True,
+                  capture_output=True,
+              )
+              return json.loads(proc.stdout)
+
+          pr = os.environ.get("EVENT_PR") or ""
+          base = os.environ.get("EVENT_BASE") or ""
+          head = os.environ.get("EVENT_HEAD") or ""
+          run_head = os.environ.get("RUN_HEAD") or ""
+          repo = os.environ["REPO"]
+
+          if not (pr and base and head):
+              data = gh(f"repos/{repo}/actions/runs/{os.environ['RUN_ID']}")
+              pulls = data.get("pull_requests") or []
+              if pulls:
+                  pr = str(pulls[0].get("number") or "")
+                  base = ((pulls[0].get("base") or {}).get("sha")) or ""
+                  head = ((pulls[0].get("head") or {}).get("sha")) or ""
+              run_head = run_head or (data.get("head_sha") or "")
+          if not head:
+              head = run_head
+          if pr and (not base or not head):
+              pulled = gh(f"repos/{repo}/pulls/{pr}")
+              base = base or ((pulled.get("base") or {}).get("sha")) or ""
+              head = head or ((pulled.get("head") or {}).get("sha")) or ""
+          if not (pr and base and head):
+              sys.stderr.write("No trusted pull request metadata on the workflow_run event.\n")
+              sys.exit(1)
+
+          sha = re.compile(r"^[0-9a-fA-F]{40,64}$")
+          if not sha.match(base) or not sha.match(head) or not re.fullmatch(r"[0-9]+", str(pr)):
+              sys.stderr.write("Refusing untrusted pull request coordinates.\n")
+              sys.exit(1)
+          if run_head and run_head != head:
+              sys.stderr.write("Refusing to review: pull head does not match the workflow_run head SHA.\n")
+              sys.exit(1)
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as handle:
+              handle.write(f"pr={pr}\nbase={base}\nhead={head}\n")
+          PY
       - name: Checkout trusted base policy without credentials
         uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.pull_request.base.sha }}
+          ref: ${{ steps.pr.outputs.base }}
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-python@v5
@@ -22,13 +89,18 @@ jobs:
           python-version: "3.12"
       - name: Collect the diff and acceptance criteria
         env:
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          PR: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ steps.pr.outputs.head }}
+          PR: ${{ steps.pr.outputs.pr }}
           REPO: ${{ github.repository }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          git fetch origin "$HEAD_SHA"
+          git fetch origin "refs/pull/${PR}/head"
+          fetched=$(git rev-parse FETCH_HEAD)
+          if [ "$fetched" != "$HEAD_SHA" ]; then
+            echo "Refusing to review: fetched pull head does not match the trusted head SHA."
+            exit 1
+          fi
           mkdir -p evidence
           git diff "HEAD...${HEAD_SHA}" > evidence/review.diff
           gh api "repos/${REPO}/pulls/${PR}" --jq '.body // ""' > evidence/pr-body.md
@@ -39,8 +111,8 @@ jobs:
         env:
           LEQUTIS_REVIEWER_API_KEY: ${{ secrets.LEQUTIS_REVIEWER_API_KEY }}
           GITHUB_TOKEN: ${{ github.token }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          PR: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ steps.pr.outputs.head }}
+          PR: ${{ steps.pr.outputs.pr }}
           REPO: ${{ github.repository }}
         run: |
           set -euo pipefail

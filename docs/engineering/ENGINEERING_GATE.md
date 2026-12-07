@@ -31,6 +31,8 @@ Unverified infrastructure is held the same way: `.github/`, the gate modules, th
 
 `.github/workflows/lequtis-independent-review.yml` is a separate workflow. Its token can read the repository and post a pull-request comment. It cannot write code. The model payload contains the unified diff and the acceptance criteria extracted from the pull request body. The rest of the body is not sent.
 
+GitHub blocks `pull_request_target` on this public repository, so the reviewer listens to `workflow_run` and the file that holds the secret is the one on the default branch. A secret-free pull request workflow (`.github/workflows/lequtis-independent-review-request.yml`) only signals that a pull request changed. The reviewer checks out that pull request's base commit, fetches the head to diff it, and does not check out or run the head. The reviewer key is not referenced by the signal workflow.
+
 The required Actions secret is `LEQUTIS_REVIEWER_API_KEY`. If that secret is absent, the review fails closed, the check fails, and the gate does not merge. The comment names that secret. The value is never printed.
 
 The default provider is Google Gemini's free tier, not a paid API. `LEQUTIS_REVIEWER_API_KEY` is sent only as the `x-goog-api-key` header to `generativelanguage.googleapis.com`. The default model is `gemini-3.8-flash`, whose input and output Google lists as free of charge on the free tier. `gemini-2.0-flash` is not the default. A non-Gemini URL is refused unless `LEQUTIS_REVIEWER_ALLOW_PAID=1`.
