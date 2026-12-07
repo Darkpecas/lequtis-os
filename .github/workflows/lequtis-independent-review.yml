@@ -26,6 +26,8 @@ jobs:
           EVENT_BASE: ${{ github.event.workflow_run.pull_requests[0].base.sha }}
           EVENT_HEAD: ${{ github.event.workflow_run.pull_requests[0].head.sha }}
           RUN_HEAD: ${{ github.event.workflow_run.head_sha }}
+          HEAD_REPO: ${{ github.event.workflow_run.head_repository.full_name }}
+          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
           RUN_ID: ${{ github.event.workflow_run.id }}
           REPO: ${{ github.repository }}
           GH_TOKEN: ${{ github.token }}
@@ -34,35 +36,85 @@ jobs:
           python3 - <<'PY'
           import json, os, re, subprocess, sys
 
-          def gh(path):
-              proc = subprocess.run(
-                  ["gh", "api", path],
-                  check=True,
-                  text=True,
-                  capture_output=True,
-              )
+          def gh(path, fields=None):
+              cmd = ["gh", "api", "--method", "GET", path]
+              for key, value in (fields or {}).items():
+                  cmd.extend(["-f", f"{key}={value}"])
+              proc = subprocess.run(cmd, check=True, text=True, capture_output=True)
               return json.loads(proc.stdout)
+
+          def from_pull(item):
+              head_info = item.get("head") or {}
+              base_info = item.get("base") or {}
+              return (
+                  str(item.get("number") or ""),
+                  base_info.get("sha") or "",
+                  head_info.get("sha") or "",
+                  ((head_info.get("repo") or {}).get("full_name")) or "",
+                  ((base_info.get("repo") or {}).get("full_name")) or "",
+                  item.get("state") or "",
+              )
+
+          def lookup(repo_name, branch_name, sha):
+              # Fork runs omit pull_requests. Match the triggering run's head
+              # repository, branch, and SHA, and accept only that SHA.
+              owner, sep, _name = (repo_name or "").partition("/")
+              if not (sep and owner and branch_name and sha):
+                  return "", "", ""
+              if ":" in branch_name or "\n" in branch_name or "\r" in branch_name:
+                  return "", "", ""
+              listed = gh(
+                  f"repos/{repo}/pulls",
+                  {"head": f"{owner}:{branch_name}", "state": "all", "per_page": "30"},
+              )
+              matches = []
+              for item in listed if isinstance(listed, list) else []:
+                  number, base_sha, head_sha, item_repo, base_repo, state = from_pull(item)
+                  if head_sha != sha or not number or not base_sha:
+                      continue
+                  if item_repo != repo_name or (base_repo and base_repo != repo):
+                      continue
+                  matches.append((state == "open", number, base_sha, head_sha))
+              opens = [item for item in matches if item[0]]
+              chosen = opens or matches
+              if len(chosen) != 1:
+                  return "", "", ""
+              _open, number, base_sha, head_sha = chosen[0]
+              return number, base_sha, head_sha
 
           pr = os.environ.get("EVENT_PR") or ""
           base = os.environ.get("EVENT_BASE") or ""
           head = os.environ.get("EVENT_HEAD") or ""
           run_head = os.environ.get("RUN_HEAD") or ""
+          head_repo = os.environ.get("HEAD_REPO") or ""
+          head_branch = os.environ.get("HEAD_BRANCH") or ""
           repo = os.environ["REPO"]
 
+          if not head:
+              head = run_head
           if not (pr and base and head):
+              pr, base, head = lookup(head_repo, head_branch, head or run_head)
+          if not (pr and base and head) and os.environ.get("RUN_ID"):
               data = gh(f"repos/{repo}/actions/runs/{os.environ['RUN_ID']}")
               pulls = data.get("pull_requests") or []
               if pulls:
-                  pr = str(pulls[0].get("number") or "")
-                  base = ((pulls[0].get("base") or {}).get("sha")) or ""
-                  head = ((pulls[0].get("head") or {}).get("sha")) or ""
+                  number, base_sha, head_sha, _item_repo, _base_repo, _state = from_pull(pulls[0])
+                  pr = pr or number
+                  base = base or base_sha
+                  head = head or head_sha
               run_head = run_head or (data.get("head_sha") or "")
-          if not head:
-              head = run_head
+              head_repo = head_repo or ((data.get("head_repository") or {}).get("full_name") or "")
+              head_branch = head_branch or (data.get("head_branch") or "")
+              if not head:
+                  head = run_head
+              if not (pr and base and head):
+                  pr, base, head = lookup(head_repo, head_branch, head)
           if pr and (not base or not head):
               pulled = gh(f"repos/{repo}/pulls/{pr}")
-              base = base or ((pulled.get("base") or {}).get("sha")) or ""
-              head = head or ((pulled.get("head") or {}).get("sha")) or ""
+              number, base_sha, head_sha, _head_repo, _base_repo, _state = from_pull(pulled)
+              pr = pr or number
+              base = base or base_sha
+              head = head or head_sha
           if not (pr and base and head):
               sys.stderr.write("No trusted pull request metadata on the workflow_run event.\n")
               sys.exit(1)

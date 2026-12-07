@@ -49,6 +49,8 @@ class WorkflowSecurityHoldTests(unittest.TestCase):
         self.assertIn("ref: ${{ steps.pr.outputs.base }}", source)
         self.assertIn('git diff "HEAD...${HEAD_SHA}"', source)
         self.assertIn('git fetch origin "refs/pull/${PR}/head"', source)
+        self.assertIn("head_repository", source)
+        self.assertIn('{"head": f"{owner}:{branch_name}"', source)
         self.assertNotIn("ref: ${{ steps.pr.outputs.head }}", source)
         self.assertNotIn("ref: ${{ github.event.pull_request.head.sha }}", source)
         self.assertNotIn("secrets.", request)
