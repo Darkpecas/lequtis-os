@@ -71,9 +71,15 @@ def gemini_body(payload: dict[str, Any]) -> dict[str, Any]:
             system = content
         elif role == "user":
             user = content
+    # gemini-3.8-flash thinks at medium unless told otherwise, and that holds
+    # the HTTP response past the client timeout. LOW is the lowest level this
+    # model accepts. Sampling parameters such as temperature are removed.
     body: dict[str, Any] = {
         "contents": [{"role": "user", "parts": [{"text": user}]}],
-        "generationConfig": {"temperature": 0, "responseMimeType": "application/json"},
+        "generationConfig": {
+            "responseMimeType": "application/json",
+            "thinkingConfig": {"thinkingLevel": "LOW"},
+        },
     }
     if system:
         body["systemInstruction"] = {"parts": [{"text": system}]}
