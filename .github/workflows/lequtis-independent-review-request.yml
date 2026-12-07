@@ -1,0 +1,15 @@
+name: LeQutis independent review request
+on:
+  # Untrusted signal only. GitHub reads this file from the pull request merge
+  # commit, so it must not receive secrets or execute repository code.
+  # The trusted review runs afterwards from the default branch.
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+permissions: {}
+jobs:
+  request:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Signal the trusted reviewer
+        run: echo "pull request ${{ github.event.pull_request.number }} head ${{ github.event.pull_request.head.sha }}"

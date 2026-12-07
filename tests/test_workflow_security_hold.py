@@ -39,11 +39,25 @@ class WorkflowSecurityHoldTests(unittest.TestCase):
 
     def test_reviewer_executes_trusted_base_not_pr_head(self):
         source = self.read_workflow("lequtis-independent-review.yml")
-        self.assertIn("  pull_request_target:", source)
-        self.assertNotIn("  pull_request:", source)
-        self.assertIn("ref: ${{ github.event.pull_request.base.sha }}", source)
+        request = self.read_workflow("lequtis-independent-review-request.yml")
+        # Public repositories block pull_request_target at startup. The secret
+        # stays on workflow_run, whose file GitHub reads from the default branch.
+        self.assertIn("  workflow_run:", source)
+        self.assertNotIn("pull_request_target:", source)
+        self.assertNotIn("\n  pull_request:\n", source)
+        self.assertIn('workflows: ["LeQutis independent review request"]', source)
+        self.assertIn("ref: ${{ steps.pr.outputs.base }}", source)
         self.assertIn('git diff "HEAD...${HEAD_SHA}"', source)
+        self.assertIn('git fetch origin "refs/pull/${PR}/head"', source)
+        self.assertIn("head_repository", source)
+        self.assertIn('{"head": f"{owner}:{branch_name}"', source)
+        self.assertNotIn("ref: ${{ steps.pr.outputs.head }}", source)
         self.assertNotIn("ref: ${{ github.event.pull_request.head.sha }}", source)
+        self.assertNotIn("secrets.", request)
+        self.assertNotIn("actions/checkout", request)
+        self.assertNotIn("pull_request_target:", request)
+        self.assertIn("\n  pull_request:\n", request)
+        self.assertIn("permissions: {}", request)
 
 
 if __name__ == "__main__":
