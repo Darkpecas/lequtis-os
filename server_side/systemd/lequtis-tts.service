@@ -1,0 +1,26 @@
+[Unit]
+Description=LeQutis Kokoro TTS (persistent ONNX model)
+After=network.target
+Before=lequtis-app.service
+
+[Service]
+Type=simple
+User=root
+Group=root
+WorkingDirectory=/opt/lequtis-tts
+RuntimeDirectory=lequtis-tts
+RuntimeDirectoryMode=0700
+ExecStart=/opt/lequtis-tts/venv/bin/python /opt/lequtis-tts/lequtis_tts.py serve --socket /run/lequtis-tts/tts.sock
+Restart=on-failure
+RestartSec=5
+Environment=OMP_NUM_THREADS=2
+Environment=OPENBLAS_NUM_THREADS=2
+Environment=MKL_NUM_THREADS=2
+Environment=NUMEXPR_NUM_THREADS=2
+Environment=ONNX_PROVIDER=CPUExecutionProvider
+Environment=LEQUTIS_TTS_ROOT=/opt/lequtis-tts
+Environment=LEQUTIS_TTS_INTRA_THREADS=2
+Environment=LEQUTIS_TTS_INTER_THREADS=1
+
+[Install]
+WantedBy=multi-user.target

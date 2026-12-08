@@ -1,0 +1,6 @@
+[Unit]
+Description=LeQutis kernel heartbeat + status.json
+
+[Service]
+Type=oneshot
+ExecStart=/opt/lequtis-venv/bin/python /opt/lequtis-mcp/write_status.py
