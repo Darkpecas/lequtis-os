@@ -740,13 +740,17 @@ def status() -> dict[str, Any]:
     with connect() as db:
         identity = dict(db.execute("SELECT key,value FROM identity").fetchall())
         memory_count = db.execute("SELECT COUNT(*) FROM memory").fetchone()[0]
+        # Approval queues and failed work remain unresolved. Unknown states
+        # stay visible until explicitly classified as terminal.
         goals = db.execute(
-            "SELECT COUNT(*) FROM agenda WHERE status='open'"
+            "SELECT COUNT(*) FROM agenda "
+            "WHERE status NOT IN ('complete','completed','done','cancelled','rejected')"
         ).fetchone()[0]
         skills = db.execute("SELECT COUNT(*) FROM skills").fetchone()[0]
         events_n = db.execute("SELECT COUNT(*) FROM events").fetchone()[0]
         tasks_open = db.execute(
-            "SELECT COUNT(*) FROM tasks WHERE status IN ('pending','running')"
+            "SELECT COUNT(*) FROM tasks "
+            "WHERE status NOT IN ('complete','completed','done','cancelled','rejected')"
         ).fetchone()[0]
         unfinished_executions = db.execute(
             "SELECT COUNT(*) FROM executions WHERE status='running'"

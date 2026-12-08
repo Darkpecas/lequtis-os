@@ -1,0 +1,19 @@
+[Unit]
+Description=Process one approved LeQutis canonical note
+ConditionPathExists=/var/lib/lequtis/lequtis.db
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/lequtis
+Environment=LEQUTIS_ROOT=/opt/lequtis
+Environment=LEQUTIS_STATE=/var/lib/lequtis
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/opt/lequtis-venv/bin/python /opt/lequtis/core/approved_note_loop.py
+TimeoutStartSec=30s
+UMask=0077
+NoNewPrivileges=true
+PrivateNetwork=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/lequtis

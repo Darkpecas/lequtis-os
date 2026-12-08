@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+  <meta name="theme-color" content="#1a1f2e">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="LeQutis">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="apple-touch-icon" href="/icons/icon-192.png">
+  <link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png">
+  <link rel="icon" type="image/png" sizes="512x512" href="/icons/icon-512.png">
+  <link rel="stylesheet" href="/styles.css?v=voice-activity-5">
+  <title>LeQutis</title>
+</head>
+<body>
+  <header class="app-header">
+    <div class="header-left">
+      <svg class="logo" viewBox="0 0 32 32" aria-hidden="true"><path d="M16 2 L30 16 L16 30 L2 16 Z" fill="none" stroke="currentColor" stroke-width="2.5"/><path d="M16 8 L16 24 M8 16 L24 16" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+      <h1>LeQutis</h1>
+    </div>
+    <div class="header-right" id="healthBadge" title="Loading…">●</div>
+  </header>
+
+
+  <div id="audioUnlock" class="unlock-banner" hidden>
+    Tap once to enable sound. iPhone needs that first tap; after that, auto-play will work.
+  </div>
+
+  <main class="panels">
+    <section class="panel" id="panel-channels" aria-labelledby="channels-title">
+      <div class="channels-head">
+        <h2 id="channels-title">Channels</h2>
+        <label class="voice-toggle" for="autoplayToggle">
+          <input type="checkbox" id="autoplayToggle" checked>
+          <span class="voice-toggle__ui" aria-hidden="true"></span>
+          <span class="voice-toggle__label">Auto-play voice</span>
+        </label>
+      </div>
+      <div class="channel-tabs" id="channelTabs" role="tablist" aria-label="Messaging channels"></div>
+      <div class="feed" id="channelFeed" role="log" aria-live="polite"></div>
+      <p class="muted" id="channelNote">Loading WhatsApp and Telegram…</p>
+    </section>
+
+    <section class="panel" id="panel-status" aria-labelledby="status-title">
+      <h2 id="status-title">Status</h2>
+      <dl class="kv" id="statusList">
+        <dt>Kernel commit</dt><dd id="k-commit">—</dd>
+        <dt>Chain verified</dt><dd id="k-chain">—</dd>
+        <dt>Chain tip</dt><dd id="k-tip">—</dd>
+        <dt>Event count</dt><dd id="k-events">—</dd>
+        <dt>Status written</dt><dd id="k-written">—</dd>
+        <dt>Checkout</dt><dd id="k-dirty">—</dd>
+        <dt>Healthy</dt><dd id="k-healthy">—</dd>
+      </dl>
+      <p class="muted" id="statusNote">Pulling from /var/lib/lequtis/status.json…</p>
+    </section>
+
+    <section class="panel" id="panel-pending" aria-labelledby="pending-title">
+      <h2 id="pending-title">Pending approvals</h2>
+      <ul id="pendingList" class="list"></ul>
+      <p class="muted" id="pendingNote">Loading…</p>
+    </section>
+
+    <section class="panel" id="panel-events" aria-labelledby="events-title">
+      <h2 id="events-title">Recent events</h2>
+      <ul id="eventsList" class="list"></ul>
+      <p class="muted" id="eventsNote">Loading…</p>
+    </section>
+  </main>
+
+  <form class="composer" id="composer" autocomplete="off">
+    <label class="visually-hidden" for="composerInput">Message LeQutis</label>
+    <textarea id="composerInput" name="message" rows="1" maxlength="4000" placeholder="Message LeQutis…" enterkeyhint="send"></textarea>
+    <button type="submit" id="composerSend" aria-label="Send">Send</button>
+  </form>
+
+  <div class="presence-dock" id="presenceDock">
+    <div class="presence is-calm" id="presence" role="button" tabindex="0" aria-label="LeQutis: tap to talk. Long-press to turn voice replies on or off.">
+      <div class="presence__halo"></div>
+      <canvas class="presence__canvas" id="presenceCanvas" width="400" height="400" aria-hidden="true"></canvas>
+      <div class="presence__flare"></div>
+      <span class="presence__mic" id="presenceMic" aria-hidden="true"><svg viewBox="0 0 24 24" width="14" height="14"><path fill="currentColor" d="M12 15a3 3 0 0 0 3-3V6a3 3 0 1 0-6 0v6a3 3 0 0 0 3 3zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-2.08A7 7 0 0 0 19 12h-2z"/></svg></span>
+    </div>
+    <button type="button" class="orb-sound" id="orbSound" aria-label="Voice replies on. Tap to mute.">🔊</button>
+    <p class="hero-state loading" id="presenceState">connecting…</p>
+  </div>
+
+  <script src="/app.js?v=voice-activity-5"></script>
+  <script src="/presence.js?v=voice-activity-5"></script>
+  <script>
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.register('/sw.js', { updateViaCache: 'none' }).catch(() => {});
+    }
+  </script>
+</body>
+</html>

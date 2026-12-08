@@ -1,0 +1,13 @@
+[Unit]
+Description=LeQutis App v1 — Tailscale serve (tailnet only, waits for login)
+After=tailscaled.service lequtis-app.service
+Wants=tailscaled.service lequtis-app.service
+
+[Service]
+Type=simple
+ExecStart=/opt/lequtis-app/enable-tailnet-serve.sh
+Restart=on-failure
+RestartSec=15
+
+[Install]
+WantedBy=multi-user.target

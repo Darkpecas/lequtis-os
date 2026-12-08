@@ -1,0 +1,15 @@
+[Unit]
+Description=LeQutis App v1 (read-only PWA, loopback only)
+After=network.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 /opt/lequtis-app/server.py
+Restart=on-failure
+RestartSec=5
+User=root
+WorkingDirectory=/opt/lequtis-app
+Environment=LEQUTIS_APP_PORT=8780
+
+[Install]
+WantedBy=multi-user.target

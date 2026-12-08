@@ -1,0 +1,10 @@
+[Unit]
+Description=Poll the LeQutis human-approved note queue
+
+[Timer]
+OnBootSec=1min
+OnUnitInactiveSec=1min
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target

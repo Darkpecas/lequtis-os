@@ -1,0 +1,22 @@
+[Unit]
+Description=LeQutis local speech-to-text (faster-whisper base.en int8)
+After=network.target
+Before=lequtis-app.service
+
+[Service]
+Type=simple
+User=root
+Group=root
+WorkingDirectory=/opt/lequtis-stt
+RuntimeDirectory=lequtis-stt
+RuntimeDirectoryMode=0700
+ExecStart=/opt/lequtis-stt/venv/bin/python /opt/lequtis-stt/lequtis_stt.py
+Restart=on-failure
+RestartSec=5
+Environment=OMP_NUM_THREADS=2
+Environment=HF_HUB_OFFLINE=1
+Environment=LEQUTIS_STT_MODEL=base.en
+MemoryMax=1G
+
+[Install]
+WantedBy=multi-user.target

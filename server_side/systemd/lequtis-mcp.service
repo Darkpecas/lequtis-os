@@ -1,0 +1,19 @@
+[Unit]
+Description=LeQutisOS MCP server (loopback, for Hermes)
+After=network-online.target
+StartLimitIntervalSec=300
+StartLimitBurst=10
+
+[Service]
+EnvironmentFile=/etc/lequtis-mcp.env
+Environment=LEQUTIS_ROOT=/opt/lequtis
+Environment=LEQUTIS_STATE=/var/lib/lequtis
+Environment=LEQUTIS_MCP_PORT=8765
+ExecStartPre=/opt/lequtis-venv/bin/python /opt/lequtis-mcp/write_status.py
+ExecStart=/opt/lequtis-mcp/venv/bin/python /opt/lequtis-mcp/server.py
+WorkingDirectory=/opt/lequtis-mcp
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
