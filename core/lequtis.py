@@ -751,13 +751,17 @@ def status() -> dict[str, Any]:
     with connect() as db:
         identity = dict(db.execute("SELECT key,value FROM identity").fetchall())
         memory_count = db.execute("SELECT COUNT(*) FROM memory").fetchone()[0]
+        # Approval queues and failed work remain unresolved. Unknown states
+        # stay visible until explicitly classified as terminal.
         goals = db.execute(
-            "SELECT COUNT(*) FROM agenda WHERE status='open'"
+            "SELECT COUNT(*) FROM agenda "
+            "WHERE status NOT IN ('complete','completed','done','cancelled','rejected')"
         ).fetchone()[0]
         skills = db.execute("SELECT COUNT(*) FROM skills").fetchone()[0]
         events_n = db.execute("SELECT COUNT(*) FROM events").fetchone()[0]
         tasks_open = db.execute(
-            "SELECT COUNT(*) FROM tasks WHERE status IN ('pending','running')"
+            "SELECT COUNT(*) FROM tasks "
+            "WHERE status NOT IN ('complete','completed','done','cancelled','rejected')"
         ).fetchone()[0]
         unfinished_executions = db.execute(
             "SELECT COUNT(*) FROM executions WHERE status='running'"
@@ -823,11 +827,110 @@ def _action_deliberate_fail(_payload: dict[str, Any]) -> dict[str, Any]:
     raise RuntimeError("deliberate_fail: injected failure for recovery test")
 
 
+def nightly_report_dir() -> Path:
+    """Reports sit beside her database, so a disposable DB gets disposable reports."""
+    return DB.parent / "nightly"
+
+
+def _nightly_clock(date: str | None) -> datetime:
+    """Real time for tonight's run; 03:00 UTC on the named date for a replayed date."""
+    real = datetime.now(timezone.utc)
+    if not date or date == real.date().isoformat():
+        return real
+    return datetime.fromisoformat(date).replace(hour=3, tzinfo=timezone.utc)
+
+
+def _action_nightly_review(payload: dict[str, Any]) -> dict[str, Any]:
+    """Nightly self-care review: eight read-only checks and one question."""
+    import nightly_review
+
+    report = nightly_review.review(
+        connect,
+        verify_event_chain,
+        nightly_report_dir(),
+        now=_nightly_clock(payload.get("date")),
+    )
+    event(
+        "nightly.report",
+        {
+            "date": report["date"],
+            "sha256": report["sha256"],
+            "checks_passed": report["checks_passed"],
+            "checks_total": report["checks_total"],
+            "question": (report["question"] or {}).get("code"),
+            "cites": sorted(
+                {mid for s in report["suggestions"] + report["suppressed"] for mid in s["cites"]}
+            ),
+        },
+    )
+    return {
+        "ok": True,
+        "observation": {
+            "date": report["date"],
+            "sha256": report["sha256"],
+            "checks_passed": report["checks_passed"],
+            "checks_total": report["checks_total"],
+            "question": report["question"],
+            "report_path": report["report_path"],
+        },
+    }
+
+
+def record_answer(
+    code: str, verdict: str, source: str = "cli", message_id: str | None = None
+) -> dict[str, Any]:
+    """Store Alan's yes/no/later answer to a nightly question (Test 6 input)."""
+    import nightly_review
+
+    content = nightly_review.answer_record(code, verdict, source, message_id)
+    mid = remember(content, kind=nightly_review.ANSWER_KIND)
+    body = json.loads(content)
+    event(
+        "alan.answer",
+        {"memory_id": mid, "code": code, "verdict": verdict, "source": source,
+         "message_id": message_id, "sha256": body["sha256"]},
+    )
+    return {"memory_id": mid, **body}
+
+
+def nightly_goal_key(date: str) -> str:
+    return f"nightly:{date}"
+
+
+def run_nightly(date: str | None = None) -> dict[str, Any]:
+    """Run tonight's self-care review through the full audited loop, once per date."""
+    init()
+    date = date or datetime.now(timezone.utc).date().isoformat()
+    outcome = record_goal(
+        f"Nightly self-care review {date}",
+        priority=50,
+        idempotency_key=nightly_goal_key(date),
+    )
+    if outcome["status"] == "conflict":
+        return {"status": "conflict", "date": date, "goal": outcome}
+    agenda_id = outcome["agenda_id"]
+    with connect() as db:
+        row = db.execute("SELECT status FROM agenda WHERE id=?", (agenda_id,)).fetchone()
+    if row is not None and row["status"] == "done":
+        event("nightly.skipped", {"date": date, "reason": "already_done"})
+        return {"status": "already_done", "date": date, "agenda_id": agenda_id}
+    result = run_loop(prefer_agenda_id=agenda_id)
+    return {
+        "status": result["status"],
+        "date": date,
+        "agenda_id": agenda_id,
+        "run_id": result["run_id"],
+        "report": (result["evidence"]["phases"].get("OBSERVE") or {}).get("data"),
+        "event_chain": result["event_chain"],
+    }
+
+
 ACTIONS: dict[str, ActionFn] = {
     "inspect_status": _action_inspect_status,
     "store_note": _action_store_note,
     "ping": _action_ping,
     "deliberate_fail": _action_deliberate_fail,
+    "nightly_review": _action_nightly_review,
 }
 
 
@@ -899,9 +1002,31 @@ def think(noticed: dict[str, Any]) -> list[dict[str, Any]]:
     return candidates
 
 
-def choose(candidates: list[dict[str, Any]]) -> dict[str, Any]:
-    """CHOOSE: worker may rank; policy falls back to recover>resume>goal>idle."""
+def choose(
+    candidates: list[dict[str, Any]], prefer_agenda_id: str | None = None
+) -> dict[str, Any]:
+    """CHOOSE: worker may rank; policy falls back to recover>resume>goal>idle.
+
+    A scheduled job (the nightly review) names its own goal; when that goal is
+    among the candidates it is chosen, so other open work cannot starve it.
+    """
     from workers import deterministic_select, get_worker
+
+    if prefer_agenda_id:
+        scheduled = next(
+            (c for c in candidates if c.get("agenda_id") == prefer_agenda_id), None
+        )
+        if scheduled is not None:
+            event(
+                "loop.choose",
+                {
+                    "kind": scheduled["kind"],
+                    "action": scheduled["action"],
+                    "idempotency_key": scheduled["idempotency_key"],
+                    "worker": "scheduled",
+                },
+            )
+            return scheduled
 
     worker = get_worker()
     chosen = None
@@ -1218,7 +1343,9 @@ def update_agenda_from_eval(evaluation: dict[str, Any]) -> dict[str, Any]:
     return update
 
 
-def run_loop(correlation_id: str | None = None) -> dict[str, Any]:
+def run_loop(
+    correlation_id: str | None = None, prefer_agenda_id: str | None = None
+) -> dict[str, Any]:
     """
     Execute one full autonomous cycle.
     Produces auditable events at every phase.
@@ -1261,7 +1388,7 @@ def run_loop(correlation_id: str | None = None) -> dict[str, Any]:
         evidence["phases"]["THINK"] = {"candidates": len(candidates)}
         event("loop.phase", {"correlation_id": correlation_id, "phase": "THINK"})
 
-        choice = choose(candidates)
+        choice = choose(candidates, prefer_agenda_id)
         evidence["phases"]["CHOOSE"] = {
             "action": choice["action"],
             "kind": choice["kind"],
@@ -2959,7 +3086,7 @@ def main() -> None:
     if len(argv) < 2:
         print(
             "LeQutis commands: init | status | heartbeat | remember | goal | "
-            "loop | run-once | recover | retry | verify | verify-events | "
+            "loop | nightly | answer | run-once | recover | retry | verify | verify-events | "
             "verify-independent | unfinished | complete | commit | claim | "
             "cancel | migrate | daemon | sources | assimilate | ingest | "
             "search | gates | seed-gates | skills | parity"
@@ -3001,6 +3128,29 @@ def main() -> None:
     elif cmd == "loop":
         result = run_loop()
         print(json.dumps(result, indent=2))
+
+    elif cmd == "nightly":
+        date = argv[2] if len(argv) > 2 else None
+        result = run_nightly(date)
+        print(json.dumps(result, indent=2, sort_keys=True))
+        if result["status"] not in ("completed", "already_done"):
+            raise SystemExit(1)
+
+    elif cmd == "answer":
+        if len(argv) < 4:
+            raise SystemExit(
+                "answer usage: answer CODE yes|no|later [SOURCE] [MESSAGE_ID]"
+            )
+        try:
+            result = record_answer(
+                argv[2],
+                argv[3],
+                argv[4] if len(argv) > 4 else "cli",
+                argv[5] if len(argv) > 5 else None,
+            )
+        except ValueError as exc:
+            raise SystemExit(str(exc))
+        print(json.dumps(result, indent=2, sort_keys=True))
 
     elif cmd == "run-once":
         result = run_once()

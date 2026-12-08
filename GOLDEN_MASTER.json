@@ -8,6 +8,16 @@
       "sha256": "f499751052d6436c10a796c30000277d76594dbcc69f379f16caf2db922c8d9e"
     },
     {
+      "bytes": 4750,
+      "path": "core/approved_note_loop.py",
+      "sha256": "bc130a469d54f6ff45edb5e1b2cf5deb49a127e262cd8c8cbd1f852a51fd84b1"
+    },
+    {
+      "bytes": 7826,
+      "path": "core/canonical_approval.py",
+      "sha256": "cfbc9b0c7158ac42a492c08645817c138869ba70d2c8a4e03bb574ef1282b071"
+    },
+    {
       "bytes": 9312,
       "path": "core/canonical_write.py",
       "sha256": "e7e2b9dbb27605fdaa2965ada4d5024358367d6f10a8d8768f39387401ebc657"
@@ -23,9 +33,14 @@
       "sha256": "f6b9ddea2c3c579841428a0e6adbf96af6eafe6d76f11f9fc61b1c11a9e61632"
     },
     {
-      "bytes": 106151,
+      "bytes": 111544,
       "path": "core/lequtis.py",
-      "sha256": "3fb2065468b739bd237cf0be3814245bbc3894ae8f98f1ac41854dd1ed89bcc2"
+      "sha256": "e77de6db945356465fe3d860c5c5805b9f7155871459b4b7cf528c47d76ae05e"
+    },
+    {
+      "bytes": 13445,
+      "path": "core/nightly_review.py",
+      "sha256": "f0ad7ef1f0694dcbbc6ff89ebd5473190d20b7494b5275764a581bd2473a6ffc"
     },
     {
       "bytes": 3773,
@@ -48,9 +63,9 @@
       "sha256": "4ac12cc51f21ab162e684f0e57fa6b1fdb80bfc0fa2f74fc852094c16d9c022f"
     },
     {
-      "bytes": 12074,
+      "bytes": 12254,
       "path": "core/workers.py",
-      "sha256": "97551e3b3eaddcbb756b46efaaf485c59f39e425e57f4b0bd253aada9f0b3b7e"
+      "sha256": "54b8898df617abf0b2d7c42ec823a6a5cef564971815835fac2d59e172f0227e"
     },
     {
       "bytes": 3985,
@@ -62,6 +77,6 @@
     "core",
     "database/schema.sql"
   ],
-  "manifest_sha256": "ce4faf84a3bdbd88c36a6220ac502bb508a2d95f9af3ca5f741d1f6475b1fd9d",
+  "manifest_sha256": "acf245e725d4d30249f14b1ee9bc675b4af1b29408a085756edbfa2ec01b2342",
   "schema": "lequtis-golden-master-v1"
 }

@@ -25,7 +25,7 @@ import urllib.request
 from typing import Any, Protocol
 
 SAFE_ACTIONS = frozenset(
-    {"inspect_status", "store_note", "ping", "deliberate_fail"}
+    {"inspect_status", "store_note", "ping", "deliberate_fail", "nightly_review"}
 )
 SAFE_KINDS = frozenset({"recover", "resume", "goal", "idle"})
 
@@ -75,7 +75,10 @@ def deterministic_propose(noticed: dict[str, Any]) -> list[dict[str, Any]]:
 
     for goal in noticed.get("open_goals") or []:
         title = goal["title"].lower()
-        if "fail" in title or "recovery" in title:
+        if title.startswith("nightly self-care review"):
+            action = "nightly_review"
+            payload = {"date": goal["title"].rsplit(" ", 1)[-1]}
+        elif "fail" in title or "recovery" in title:
             action = "deliberate_fail"
             payload: dict[str, Any] = {}
         elif "note" in title or "remember" in title or "memory" in title:
