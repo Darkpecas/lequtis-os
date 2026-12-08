@@ -37,6 +37,8 @@ The required Actions secret is `LEQUTIS_REVIEWER_API_KEY`. If that secret is abs
 
 The default provider is Google Gemini's free tier, not a paid API. `LEQUTIS_REVIEWER_API_KEY` is sent only as the `x-goog-api-key` header to `generativelanguage.googleapis.com`. The default model is `gemini-3.8-flash`, whose input and output Google lists as free of charge on the free tier. `gemini-2.0-flash` is not the default. A non-Gemini URL is refused unless `LEQUTIS_REVIEWER_ALLOW_PAID=1`.
 
+That model thinks at medium unless the request sets a level. Medium holds the reply past the reviewer's 60 second client timeout, so the request sets `thinkingLevel` to `LOW`, the lowest level this model accepts. It does not send `temperature`. `MINIMAL` is rejected for this model. A missing key, a non-JSON reply, or a transport failure still fails closed, and the key is never printed.
+
 ## Acceptance evidence
 
 The body needs `task_id:` (or a closing keyword with an issue number) and a heading `## Acceptance criteria` with one bullet per criterion. A criterion is met only from evidence the gate can point at:
