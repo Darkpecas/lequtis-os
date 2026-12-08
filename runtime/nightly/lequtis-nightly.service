@@ -1,0 +1,12 @@
+[Unit]
+Description=LeQutis nightly self-care review (read-only audit, one question for Alan)
+After=network-online.target
+
+[Service]
+Type=oneshot
+Environment=LEQUTIS_ROOT=/opt/lequtis
+WorkingDirectory=/opt/lequtis
+ExecStart=/opt/lequtis-venv/bin/python /opt/lequtis/core/lequtis.py nightly
+# She reads and reports; nothing here needs the network or extra privileges.
+NoNewPrivileges=true
+PrivateTmp=true
