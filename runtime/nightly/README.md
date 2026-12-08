@@ -29,9 +29,9 @@ date prints `already_done` and does nothing.
 
 ## What it leaves behind (the read-back for Test 4)
 
-- `state/nightly/YYYY-MM-DD.json`: the full report with `sha256`, the SHA-256
+- `/var/lib/lequtis/nightly/YYYY-MM-DD.json`: the full report with `sha256`, the SHA-256
   of the report body. The `nightly.report` event holds the same hash.
-- `state/nightly/latest.txt`: at most six short lines for the briefing.
+- `/var/lib/lequtis/nightly/latest.txt`: at most six short lines for the briefing.
 - a `loop_runs` row with status `completed` and every phase's evidence.
 
 ## Alan's answers (Test 6)
@@ -52,7 +52,7 @@ message ID; until then Test 6 can only be proven on a disposable database.
 Then add one line to the 11:00 briefing's `lequtis_health.sh` so the
 briefing reads her findings:
 
-    cat /opt/lequtis/state/nightly/latest.txt 2>/dev/null || echo "Nightly review: no report."
+    cat /var/lib/lequtis/nightly/latest.txt 2>/dev/null || echo "Nightly review: no report."
 
 To undo: `systemctl disable --now lequtis-nightly.timer` and remove the
 two unit files. Her database and reports are untouched by an undo.
@@ -63,3 +63,11 @@ two unit files. Her database and reports are untouched by an undo.
 restart and the four Test 6 checks on a disposable database in seconds.
 Those are development tests. Route 1's Test 4 still needs three real,
 scheduler-started nights on the live server.
+
+## Which database
+
+The timer sets `LEQUTIS_STATE=/var/lib/lequtis`, the same as Hermes's
+`lequtis_intake`, so the review audits her canonical memory
+(`/var/lib/lequtis/lequtis.db`). Reports land beside it in
+`/var/lib/lequtis/nightly/`. Never run `lequtis.py nightly` by hand without
+that variable: the default path is an unused copy.
