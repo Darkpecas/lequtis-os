@@ -123,6 +123,7 @@ def _base_result(diff: str, truncated: bool) -> dict[str, Any]:
         "provider": "gemini",
         "model": os.environ.get("LEQUTIS_REVIEWER_MODEL") or DEFAULT_MODEL,
         "verdict": "block",
+        "review_status": "reviewed",
         "in_scope": False,
         "findings": [],
         "secret": {SECRET_NAME: "present" if os.environ.get(SECRET_NAME) else "absent"},
@@ -188,33 +189,52 @@ def review(
         result["verdict"] = "block"
     if not os.environ.get(SECRET_NAME):
         result["verdict"] = "fail_closed"
+        result["review_status"] = "unreviewed"
         result["in_scope"] = False
         result["findings"].insert(0, _finding("blocking", FAIL_CLOSED))
         return result
     if result["verdict"] == "block" and (not diff.strip() or truncated):
         return result
     caller = transport or default_transport
-    try:
-        payload = {
-            "model": os.environ.get("LEQUTIS_REVIEWER_MODEL") or DEFAULT_MODEL,
-            "temperature": 0,
-            "messages": outbound_messages(packet),
-        }
-        response = caller(
-            resolve_endpoint(payload["model"], os.environ.get("LEQUTIS_REVIEWER_API_URL")),
-            payload,
-            {},
-        )
-        content = response["choices"][0]["message"]["content"]
-        verdict, in_scope, findings = _from_model(_parse_model_json(content))
-    except Exception as exc:  # noqa: BLE001 - fail closed on any model failure
+    primary = os.environ.get("LEQUTIS_REVIEWER_MODEL") or DEFAULT_MODEL
+    fallback = (os.environ.get("LEQUTIS_REVIEWER_FALLBACK_MODEL") or "").strip()
+    models = [primary] + ([fallback] if fallback and fallback != primary else [])
+    failure: Exception | None = None
+    for model in models:
+        try:
+            payload = {
+                "model": model,
+                "temperature": 0,
+                "messages": outbound_messages(packet),
+            }
+            response = caller(
+                resolve_endpoint(model, os.environ.get("LEQUTIS_REVIEWER_API_URL")),
+                payload,
+                {},
+            )
+            content = response["choices"][0]["message"]["content"]
+            verdict, in_scope, findings = _from_model(_parse_model_json(content))
+            result["model"] = model
+            failure = None
+            break
+        except Exception as exc:  # noqa: BLE001 - fail closed on any model failure
+            failure = exc
+            if not _is_transient(exc):
+                break  # a client or config error will not heal by asking another model
+    if failure is not None:
         result["verdict"] = "fail_closed"
+        result["review_status"] = "unreviewed"
         result["in_scope"] = False
-        detail = type(exc).__name__
+        detail = type(failure).__name__
         # Only our own short codes (for example http_404) are safe to echo; never model or key text.
-        if isinstance(exc, RuntimeError) and re.fullmatch(r"(http_\d{3}|paid_provider_refused)", str(exc)):
-            detail += ":" + str(exc)
+        if isinstance(failure, RuntimeError) and re.fullmatch(r"(http_\d{3}|paid_provider_refused)", str(failure)):
+            detail += ":" + str(failure)
         result["findings"].append(_finding("blocking", "reviewer_api_error: " + detail))
+        result["findings"].append(_finding(
+            "blocking",
+            "UNREVIEWED: the reviewer was unavailable (" + detail + "). This is not a verdict on the code. "
+            "A human review is required; nothing was approved.",
+        ))
         return result
     result["verdict"] = verdict
     result["in_scope"] = in_scope
@@ -260,8 +280,16 @@ def default_transport(url: str, payload: dict[str, Any], _headers: dict[str, str
 
 
 # Delays before each retry. Gemini answers 429/5xx during overload; those are transient.
-RETRY_DELAYS = (5, 15)
+RETRY_DELAYS = (5, 15, 45)
 TRANSIENT_HTTP = frozenset({429, 500, 502, 503, 504})
+
+
+def _is_transient(exc: BaseException) -> bool:
+    """True for provider overload or network trouble, which may clear on its own."""
+    if isinstance(exc, RuntimeError):
+        match = re.fullmatch(r"http_(\d{3})", str(exc))
+        return bool(match) and int(match.group(1)) in TRANSIENT_HTTP
+    return isinstance(exc, (urllib.error.URLError, TimeoutError))
 
 
 def _post_with_retries(request: urllib.request.Request) -> dict[str, Any]:
@@ -292,6 +320,7 @@ def comment_body(result: dict[str, Any], head_sha: str) -> str:
         "packet_keys": result["packet_keys"],
         "model": result.get("model"),
         "provider": result.get("provider"),
+        "review_status": result.get("review_status"),
         "schema": result["schema"],
         "secret": result["secret"],
         "truncated": result["truncated"],

@@ -162,6 +162,9 @@ jobs:
       - name: Review only that packet
         env:
           LEQUTIS_REVIEWER_API_KEY: ${{ secrets.LEQUTIS_REVIEWER_API_KEY }}
+          # Optional repository variable naming a second free Gemini model, tried
+          # only after the primary model keeps returning 429 or 5xx.
+          LEQUTIS_REVIEWER_FALLBACK_MODEL: ${{ vars.LEQUTIS_REVIEWER_FALLBACK_MODEL }}
           GITHUB_TOKEN: ${{ github.token }}
           HEAD_SHA: ${{ steps.pr.outputs.head }}
           PR: ${{ steps.pr.outputs.pr }}
