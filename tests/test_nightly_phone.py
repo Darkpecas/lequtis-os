@@ -203,6 +203,38 @@ class PhoneQuestionTests(unittest.TestCase):
         self.assertEqual(len(self.events("alan.answer")), 1)
         self.assertEqual(sum(1 for o in outs if not o.get("duplicate")), 1)
 
+    def test_overlapping_deliveries_do_not_crash(self):
+        # Codex review on #80: the 11:00 job and /lq_question can deliver at
+        # the same moment; neither may lose its message.
+        import threading
+
+        sys.path.insert(0, str(ROOT / "core"))
+        try:
+            import nightly_review
+        finally:
+            sys.path.remove(str(ROOT / "core"))
+        report_dir = Path(self.temp.name) / "deliveries"
+        report_dir.mkdir()
+        q = {"date": "2026-12-11", "code": "missed_nights", "report_sha256": "a" * 64}
+        errors = []
+
+        def deliver():
+            for _ in range(100):
+                try:
+                    nightly_review.mark_delivered(report_dir, q, "2026-12-11T11:00:00+00:00")
+                except Exception as exc:  # noqa: BLE001 - the test counts any failure
+                    errors.append(repr(exc))
+
+        writers = [threading.Thread(target=deliver) for _ in range(4)]
+        for t in writers:
+            t.start()
+        for t in writers:
+            t.join()
+        self.assertEqual(errors, [])
+        self.assertEqual(json.loads((report_dir / "delivered.json").read_text(encoding="utf-8"))["code"],
+                         "missed_nights")
+        self.assertEqual(sorted(p.name for p in report_dir.iterdir()), ["delivered.json"])
+
     def test_an_old_question_cannot_be_answered(self):
         self.night_with_question()
         out = json.loads(self.cli(
