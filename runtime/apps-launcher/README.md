@@ -12,5 +12,8 @@ green/red "running" light. Add it to the iPhone home screen once
   the address answers, nothing more.
 - Port 443 on the server belongs to Caddy (OpenMausBot), so the tailnet
   root address does not reach her app; her app button uses `:14443`.
+- The home-screen icon is kept as text (`icon.png.b64`) because the engineering
+  gate reads every changed file as UTF-8. Install it with
+  `base64 -d icon.png.b64 > /var/www/lequtis-apps/icon.png`.
 - When a new app is installed, add one line to `APPS` in `index.html` and
   copy the file to `/var/www/lequtis-apps/`.
