@@ -46,12 +46,13 @@ question until morning, and no bot pings Alan at night.
 **Money rule:** zero spend. Any bot that needs paid credits to be useful is
 parked, not topped up.
 
-### The team after the refit (16 bots down to 10)
+### The team after the refit (16 bots down to 11)
 
 | Group | Bots | How they work |
 |---|---|---|
 | Front door | **LeQutis** (with **Precious** as her voice, Eve) | Alan talks to her. She asks the one daily question. |
-| Feeds her daily | **Grok Bot** (life admin), **Verifier** (absorbs Gatekeeper) | Each writes one short line into her intake; she decides what reaches Alan. |
+| Feeds her daily | **Grok Bot** (life admin), **Verifier** (checks claims) | Each writes one short line into her intake; she decides what reaches Alan. |
+| Independent guard | **Gatekeeper** | Stays separate from building and merging (Alan's 6 Dec rule). Read-only. |
 | Feeds her weekly | **Agent of Knowledge** (absorbs Curator and YT'r), **Sentenal Doc** | One weekly note each, into her intake. |
 | On demand only (no routines) | **The Oracle**, **Scout**, **Builder**, **dr eggbot** | Used when Alan or LeQutis asks. |
 | Parked until 9 Jan | **X Growth Bot** | Keep or retire on 9 Jan, based on whether it saved time. |
@@ -61,13 +62,30 @@ parked, not topped up.
 
 | # | Step | Who | Effort |
 |---|---|---|---|
-| 1 | Her nightly question reaches Alan's phone on Telegram; he taps yes, no or later | Claude | One PR |
+| 1 | Her nightly question reaches Alan's phone on Telegram; he taps yes, no or later. Run it for one week before steps 3 to 6 | Claude | One PR |
 | 2 | Switch off GB's 09:00 PR watch; confirm Precious's 15-minute watch is off | Alan | 5 minutes |
 | 3 | Export, then archive Curator, Al, GB, YT'r | Alan | 15 minutes |
 | 4 | Grok Bot writes its life-admin flags into her intake, so the morning question can include one money or security flag | Claude, then Alan tests | One PR |
-| 5 | Fold Gatekeeper's rules into Verifier, then archive Gatekeeper | Alan, with Claude drafting | 20 minutes |
-| 6 | Quiet hours in her code: questions after 23:00 wait until 07:00 | Claude | Small PR |
-| 7 | 9 Jan review: one number per bot, "minutes saved this month". Zero means archive | Alan and LeQutis | 15 minutes |
+| 5 | Quiet hours in her code: questions after 23:00 wait until 07:00 | Claude | Small PR |
+| 6 | 9 Jan review: one number per bot, "minutes saved this month". Zero means archive | Alan and LeQutis | 15 minutes |
+
+### Devil's advocate (Hermes, 9 Dec 07:15) and what changed
+
+Hermes attacked both plans. Its points, and our answer:
+
+- **Merging Gatekeeper into Verifier breaks Alan's 6 Dec rule** that the guard
+  stays independent of building and merging. *Accepted:* Gatekeeper stays
+  separate (11 bots, not 10).
+- **Build the pipe to the phone first, run it a week, then change anything
+  else.** *Accepted:* step 1 now has a one-week trial before steps 3 to 6.
+- **A spoken morning memo becomes a chore.** *Agreed:* no voice memo; one
+  tap-to-answer question.
+- **"LeQutis is unhealthy, so she should not be the front door."** *Checked,
+  not true today:* `status.json` reads healthy, and the 9 Dec alarm test ran
+  three pretend nights at 8/8 checks with no repeated question. The point
+  stands as a rule: she only takes the front door while she stays healthy.
+- **No budget shown for new routines.** *Covered:* zero spend; nothing new is
+  scheduled except her own free nightly review.
 
 ---
 
