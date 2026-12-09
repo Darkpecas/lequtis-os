@@ -34,6 +34,43 @@ Next real gaps, in order:
 
 ---
 
+## Refined plan (Claude, 9 Dec 2026)
+
+**One rule:** one front door (LeQutis), one question a day, one place for
+knowledge (her memory). The other bots are specialists that feed her; they
+do not each talk to Alan.
+
+**Health rule:** quiet hours from 23:00 to 07:00 Dublin time. She holds her
+question until morning, and no bot pings Alan at night.
+
+**Money rule:** zero spend. Any bot that needs paid credits to be useful is
+parked, not topped up.
+
+### The team after the refit (16 bots down to 10)
+
+| Group | Bots | How they work |
+|---|---|---|
+| Front door | **LeQutis** (with **Precious** as her voice, Eve) | Alan talks to her. She asks the one daily question. |
+| Feeds her daily | **Grok Bot** (life admin), **Verifier** (absorbs Gatekeeper) | Each writes one short line into her intake; she decides what reaches Alan. |
+| Feeds her weekly | **Agent of Knowledge** (absorbs Curator and YT'r), **Sentenal Doc** | One weekly note each, into her intake. |
+| On demand only (no routines) | **The Oracle**, **Scout**, **Builder**, **dr eggbot** | Used when Alan or LeQutis asks. |
+| Parked until 9 Jan | **X Growth Bot** | Keep or retire on 9 Jan, based on whether it saved time. |
+| Retired | **Curator, Al, GB, YT'r**; **Steward** merges into LeQutis (her agenda is the task register) | Export first, then archive, not delete, so nothing is lost. |
+
+### Steps, in order (each needs Alan's yes)
+
+| # | Step | Who | Effort |
+|---|---|---|---|
+| 1 | Her nightly question reaches Alan's phone on Telegram; he taps yes, no or later | Claude | One PR |
+| 2 | Switch off GB's 09:00 PR watch; confirm Precious's 15-minute watch is off | Alan | 5 minutes |
+| 3 | Export, then archive Curator, Al, GB, YT'r | Alan | 15 minutes |
+| 4 | Grok Bot writes its life-admin flags into her intake, so the morning question can include one money or security flag | Claude, then Alan tests | One PR |
+| 5 | Fold Gatekeeper's rules into Verifier, then archive Gatekeeper | Alan, with Claude drafting | 20 minutes |
+| 6 | Quiet hours in her code: questions after 23:00 wait until 07:00 | Claude | Small PR |
+| 7 | 9 Jan review: one number per bot, "minutes saved this month". Zero means archive | Alan and LeQutis | 15 minutes |
+
+---
+
 ## Gemini's plan (as received)
 
 **North star:** AI is a tool for a better life. A bot earns its place only if
