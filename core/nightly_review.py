@@ -36,6 +36,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import shutil
 import sqlite3
 from contextlib import closing
@@ -337,9 +338,58 @@ def open_question(report_dir: Path, today: str) -> dict[str, Any] | None:
     report = latest_report(report_dir)
     if not report or not report.get("question"):
         return None
-    age = (datetime.fromisoformat(today).date() - datetime.fromisoformat(report["date"]).date()).days
-    if age < 0 or age > OPEN_QUESTION_DAYS:
+    if not _still_open(report["date"], today):
         return None
+    return _question_view(report)
+
+
+def _still_open(date: str, today: str) -> bool:
+    try:
+        age = (datetime.fromisoformat(today).date() - datetime.fromisoformat(date).date()).days
+    except ValueError:
+        return False
+    return 0 <= age <= OPEN_QUESTION_DAYS
+
+
+def report_for(report_dir: Path, date: str) -> dict[str, Any] | None:
+    """The nightly report for one date, or None."""
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(date)):
+        return None
+    try:
+        return json.loads((report_dir / f"{date}.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+# The question Alan was actually shown. A tap answers this one, never a newer
+# report he has not seen yet (Codex review on #80).
+DELIVERED_FILE = "delivered.json"
+
+
+def mark_delivered(report_dir: Path, q: dict[str, Any], at: str) -> dict[str, Any]:
+    """Record that question q was shown to Alan (atomic replace)."""
+    record = {"date": q["date"], "code": q["code"], "report_sha256": q.get("report_sha256"), "delivered_at": at}
+    _atomic_write(report_dir / DELIVERED_FILE, json.dumps(record, sort_keys=True) + "\n")
+    return record
+
+
+def delivered_question(report_dir: Path, today: str) -> dict[str, Any] | None:
+    """The last question shown to Alan, if he can still answer it today."""
+    try:
+        record = json.loads((report_dir / DELIVERED_FILE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(record, dict) or not _still_open(str(record.get("date")), today):
+        return None
+    report = report_for(report_dir, record["date"])
+    if not report or not report.get("question"):
+        return None
+    if report["question"].get("code") != record.get("code") or report.get("sha256") != record.get("report_sha256"):
+        return None  # the report changed after delivery: answer nothing rather than the wrong thing
+    return _question_view(report)
+
+
+def _question_view(report: dict[str, Any]) -> dict[str, Any]:
     q = report["question"]
     because = next(
         (s.get("because") for s in report.get("suggestions", []) if s.get("code") == q["code"]),

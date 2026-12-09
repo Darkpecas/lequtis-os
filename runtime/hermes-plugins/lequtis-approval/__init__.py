@@ -197,7 +197,7 @@ def _question(raw_args, *, source=None):
     ok, who = sender_check(source)
     if not ok:
         return f"⛔ refused ({who})."
-    q = _run_lequtis(["question", "--json"])
+    q = _run_lequtis(["question", "--json", "--deliver"])
     if not q.get("open"):
         return "LeQutis: no open question. Nothing needs you."
     return f"LeQutis ({q.get('date')}): {q.get('text')}\n\nTap one:  /lq_yes   /lq_no   /lq_later"

@@ -71,9 +71,11 @@ class PhoneQuestionTests(unittest.TestCase):
                 "SELECT payload FROM events WHERE event_type=? ORDER BY seq", (event_type,))]
 
     def night_with_question(self):
-        """Night of the 9th, skip the 10th: the 11th asks about the missed night."""
+        """Night of the 9th, skip the 10th: the 11th asks about the missed night,
+        and the 11:00 job delivers it to Alan's phone."""
         self.cli("nightly", "2026-12-09")
         self.cli("nightly", "2026-12-11")
+        self.assertIn("Tap one", self.cli("question", "--deliver", "--today", "2026-12-11").stdout)
 
     # -- Delivery (11:00) ----------------------------------------------------
 
@@ -118,6 +120,88 @@ class PhoneQuestionTests(unittest.TestCase):
         self.night_with_question()
         out = json.loads(self.cli("answer-open", "later", "telegram", "m", "--today", "2026-12-12").stdout)
         self.assertTrue(out["ok"])
+
+    def test_a_tap_answers_the_question_alan_was_shown_not_a_newer_one(self):
+        # Codex review on #80: after the 03:00 review writes a new report but
+        # before the 11:00 delivery, a tap on yesterday's message must answer
+        # yesterday's question, not the newer one Alan has not seen.
+        self.night_with_question()  # 11th asks about missed_nights, delivered
+        report_dir = self.db.parent / "nightly"
+        shown = json.loads((report_dir / "delivered.json").read_text(encoding="utf-8"))
+        newer = json.loads((report_dir / "2026-12-11.json").read_text(encoding="utf-8"))
+        newer["date"] = "2026-12-12"
+        newer["question"] = {**newer["question"], "code": "SOMETHING_ELSE", "text": "A newer question"}
+        (report_dir / "2026-12-12.json").write_text(json.dumps(newer), encoding="utf-8")
+        out = json.loads(self.cli("answer-open", "no", "telegram", "m", "--today", "2026-12-12").stdout)
+        self.assertEqual((out["question_date"], out["code"]), ("2026-12-11", shown["code"]))
+
+    def test_nothing_can_be_answered_before_anything_is_delivered(self):
+        self.cli("nightly", "2026-12-09")
+        self.cli("nightly", "2026-12-11")
+        out = json.loads(self.cli(
+            "answer-open", "yes", "telegram", "m", "--today", "2026-12-11", expected=1).stdout)
+        self.assertEqual(out, {"ok": False, "reason": "no_open_question"})
+        self.assertEqual(self.events("alan.answer"), [])
+
+    def test_a_changed_report_is_not_answered(self):
+        self.night_with_question()
+        report = self.db.parent / "nightly" / "2026-12-11.json"
+        doc = json.loads(report.read_text(encoding="utf-8"))
+        doc["sha256"] = "0" * 64
+        report.write_text(json.dumps(doc), encoding="utf-8")
+        out = json.loads(self.cli(
+            "answer-open", "yes", "telegram", "m", "--today", "2026-12-11", expected=1).stdout)
+        self.assertEqual(out["reason"], "no_open_question")
+
+    def test_delivery_is_audited(self):
+        self.night_with_question()
+        delivered = self.events("nightly.question_delivered")
+        self.assertEqual(len(delivered), 1)
+        self.assertEqual(delivered[0]["date"], "2026-12-11")
+        self.assertTrue(json.loads(self.cli("verify-events").stdout)["valid"])
+
+    def test_racing_taps_store_one_answer(self):
+        # Codex review on #80: the duplicate check and the store must be one
+        # step. The store is slowed down here so racing taps really overlap.
+        import importlib
+        import threading
+        import time
+
+        self.night_with_question()
+        sys.path.insert(0, str(ROOT / "core"))
+        try:
+            with mock.patch.dict(os.environ, self.env, clear=True):
+                L = importlib.import_module("lequtis")
+                L.DB = self.db
+                real = L.record_answer
+
+                def slow_store(*args, **kwargs):
+                    time.sleep(0.3)
+                    return real(*args, **kwargs)
+
+                outs = []
+                with mock.patch.object(L, "record_answer", side_effect=slow_store):
+                    taps = [threading.Thread(target=lambda i=i: outs.append(
+                        L.answer_open_question("yes", "telegram", f"race:{i}", "2026-12-11")))
+                        for i in range(4)]
+                    for t in taps:
+                        t.start()
+                    for t in taps:
+                        t.join()
+        finally:
+            sys.path.remove(str(ROOT / "core"))
+            sys.modules.pop("lequtis", None)
+            # The kernel's older `with connect()` writes leave connections for
+            # the garbage collector; collect them here, quietly, run in-process.
+            import gc
+            import warnings
+
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", ResourceWarning)
+                gc.collect()
+        self.assertTrue(all(o["ok"] for o in outs), outs)
+        self.assertEqual(len(self.events("alan.answer")), 1)
+        self.assertEqual(sum(1 for o in outs if not o.get("duplicate")), 1)
 
     def test_an_old_question_cannot_be_answered(self):
         self.night_with_question()
@@ -252,7 +336,7 @@ class PhoneQuestionTests(unittest.TestCase):
     def test_delivery_script_uses_her_canonical_memory(self):
         text = DELIVERY.read_text(encoding="utf-8")
         self.assertIn("LEQUTIS_STATE=/var/lib/lequtis", text)
-        self.assertIn("lequtis.py question", text)
+        self.assertIn("lequtis.py question --deliver", text)
         self.assertTrue(os.access(DELIVERY, os.X_OK))
 
 

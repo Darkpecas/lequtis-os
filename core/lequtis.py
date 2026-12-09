@@ -911,12 +911,33 @@ def _today(override: str | None = None) -> str:
 def answer_open_question(
     verdict: str, source: str = "cli", message_id: str | None = None, today: str | None = None
 ) -> dict[str, Any]:
-    """Answer whatever question is open right now (the phone tap path)."""
+    """Answer the question Alan was last shown (the phone tap path).
+
+    Only a delivered question can be answered: a tap after the 03:00 review
+    but before the 11:00 delivery answers yesterday's question, which is the
+    one on his screen, never the newer one he has not seen.
+    """
+    import fcntl
+
     import nightly_review
 
     if verdict not in nightly_review.ANSWER_VERDICTS:
         return {"ok": False, "reason": "bad_verdict"}
-    q = nightly_review.open_question(nightly_report_dir(), _today(today))
+    report_dir = nightly_report_dir()
+    report_dir.mkdir(parents=True, exist_ok=True)
+    # One answer at a time: the duplicate check and the store happen under one
+    # lock, so two taps racing each other still store one answer.
+    with open(report_dir / ".answer.lock", "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        return _answer_delivered(verdict, source, message_id, _today(today), report_dir)
+
+
+def _answer_delivered(
+    verdict: str, source: str, message_id: str | None, today: str, report_dir: Path
+) -> dict[str, Any]:
+    import nightly_review
+
+    q = nightly_review.delivered_question(report_dir, today)
     if q is None:
         return {"ok": False, "reason": "no_open_question"}
     # A double tap must not store a second answer: if the newest answer to this
@@ -3195,21 +3216,30 @@ def main() -> None:
         print(json.dumps(result, indent=2, sort_keys=True))
 
     elif cmd == "question":
-        # question [--json] [--today DATE]: today's question for Alan's phone.
+        # question [--json] [--deliver] [--today DATE]: her question for Alan's phone.
         # Plain output is the message itself, or nothing (so nothing is sent).
+        # --deliver records that Alan is being shown it: taps answer that one.
         import nightly_review
 
         args = argv[2:]
         today = None
         if "--today" in args:
             today = args[args.index("--today") + 1]
+        report_dir = nightly_report_dir()
+        day = _today(today)
+        q = nightly_review.open_question(report_dir, day)
         if "--json" in args:
-            q = nightly_review.open_question(nightly_report_dir(), _today(today))
-            print(json.dumps({"open": q is not None, **(q or {})}, sort_keys=True))
+            out = q
         else:
-            message = nightly_review.phone_message(nightly_report_dir(), _today(today))
-            if message:
-                print(message)
+            message = nightly_review.phone_message(report_dir, day)
+            out = q if message else None
+        if out and "--deliver" in args:
+            record = nightly_review.mark_delivered(report_dir, out, datetime.now(timezone.utc).isoformat())
+            event("nightly.question_delivered", record)
+        if "--json" in args:
+            print(json.dumps({"open": q is not None, **(q or {})}, sort_keys=True))
+        elif out:
+            print(message)
 
     elif cmd == "answer-open":
         # answer-open yes|no|later [SOURCE] [MESSAGE_ID] [--today DATE]
