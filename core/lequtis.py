@@ -893,25 +893,6 @@ def record_answer(
     return {"memory_id": mid, **body}
 
 
-def _today(override: str | None = None) -> str:
-    return override or datetime.now(timezone.utc).date().isoformat()
-
-
-def answer_open_question(
-    verdict: str, source: str = "cli", message_id: str | None = None, today: str | None = None
-) -> dict[str, Any]:
-    """Answer whatever question is open right now (the phone tap path)."""
-    import nightly_review
-
-    if verdict not in nightly_review.ANSWER_VERDICTS:
-        return {"ok": False, "reason": "bad_verdict"}
-    q = nightly_review.open_question(nightly_report_dir(), _today(today))
-    if q is None:
-        return {"ok": False, "reason": "no_open_question"}
-    stored = record_answer(q["code"], verdict, source, message_id)
-    return {"ok": True, "question_date": q["date"], "question": q["text"], **stored}
-
-
 def nightly_goal_key(date: str) -> str:
     return f"nightly:{date}"
 
@@ -3105,7 +3086,7 @@ def main() -> None:
     if len(argv) < 2:
         print(
             "LeQutis commands: init | status | heartbeat | remember | goal | "
-            "loop | nightly | answer | question | answer-open | run-once | recover | retry | verify | verify-events | "
+            "loop | nightly | answer | run-once | recover | retry | verify | verify-events | "
             "verify-independent | unfinished | complete | commit | claim | "
             "cancel | migrate | daemon | sources | assimilate | ingest | "
             "search | gates | seed-gates | skills | parity"
@@ -3170,43 +3151,6 @@ def main() -> None:
         except ValueError as exc:
             raise SystemExit(str(exc))
         print(json.dumps(result, indent=2, sort_keys=True))
-
-    elif cmd == "question":
-        # question [--json] [--today DATE]: today's question for Alan's phone.
-        # Plain output is the message itself, or nothing (so nothing is sent).
-        import nightly_review
-
-        args = argv[2:]
-        today = None
-        if "--today" in args:
-            today = args[args.index("--today") + 1]
-        if "--json" in args:
-            q = nightly_review.open_question(nightly_report_dir(), _today(today))
-            print(json.dumps({"open": q is not None, **(q or {})}, sort_keys=True))
-        else:
-            message = nightly_review.phone_message(nightly_report_dir(), _today(today))
-            if message:
-                print(message)
-
-    elif cmd == "answer-open":
-        # answer-open yes|no|later [SOURCE] [MESSAGE_ID] [--today DATE]
-        args = [a for a in argv[2:]]
-        today = None
-        if "--today" in args:
-            i = args.index("--today")
-            today = args[i + 1]
-            del args[i : i + 2]
-        if not args:
-            raise SystemExit("answer-open usage: answer-open yes|no|later [SOURCE] [MESSAGE_ID]")
-        result = answer_open_question(
-            args[0],
-            args[1] if len(args) > 1 else "cli",
-            args[2] if len(args) > 2 else None,
-            today,
-        )
-        print(json.dumps(result, sort_keys=True))
-        if not result["ok"]:
-            raise SystemExit(1)
 
     elif cmd == "run-once":
         result = run_once()

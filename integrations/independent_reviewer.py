@@ -25,12 +25,6 @@ GEMINI_HOST = "generativelanguage.googleapis.com"
 # Current free-tier Flash model. Google's pricing page lists its input and
 # output as free of charge. gemini-2.0-flash is no longer the free default.
 DEFAULT_MODEL = "gemini-3.8-flash"
-# Backups, tried in order only when the model before them is overloaded (429/5xx)
-# or not served (404). Each free Gemini model has its own quota, so one busy model
-# no longer blocks every review. Same key, still free, still fail-closed.
-# The LEQUTIS_REVIEWER_FALLBACK_MODEL repo variable overrides this list
-# (comma-separated); the value "none" turns backups off.
-DEFAULT_FALLBACK_MODELS = ("gemini-3.1-flash-lite", "gemini-3.5-flash-lite")
 MAX_DIFF = 120000
 PACKET_KEYS = frozenset({"acceptance_criteria", "diff"})
 FAIL_CLOSED = (
@@ -203,10 +197,8 @@ def review(
         return result
     caller = transport or default_transport
     primary = os.environ.get("LEQUTIS_REVIEWER_MODEL") or DEFAULT_MODEL
-    models = [primary]
-    for name in fallback_models():
-        if name not in models:
-            models.append(name)
+    fallback = (os.environ.get("LEQUTIS_REVIEWER_FALLBACK_MODEL") or "").strip()
+    models = [primary] + ([fallback] if fallback and fallback != primary else [])
     failure: Exception | None = None
     for model in models:
         try:
@@ -227,8 +219,8 @@ def review(
             break
         except Exception as exc:  # noqa: BLE001 - fail closed on any model failure
             failure = exc
-            if not (_is_transient(exc) or _model_not_served(exc)):
-                break  # a key or request error will not heal by asking another model
+            if not _is_transient(exc):
+                break  # a client or config error will not heal by asking another model
     if failure is not None:
         result["verdict"] = "fail_closed"
         result["review_status"] = "unreviewed"
@@ -298,20 +290,6 @@ def _is_transient(exc: BaseException) -> bool:
         match = re.fullmatch(r"http_(\d{3})", str(exc))
         return bool(match) and int(match.group(1)) in TRANSIENT_HTTP
     return isinstance(exc, (urllib.error.URLError, TimeoutError))
-
-
-def _model_not_served(exc: BaseException) -> bool:
-    """A 404 means this model name is not served; the next model may be."""
-    return isinstance(exc, RuntimeError) and str(exc) == "http_404"
-
-
-def fallback_models() -> list[str]:
-    """Backup models in order: the repo variable if set, else the built-in list."""
-    raw = (os.environ.get("LEQUTIS_REVIEWER_FALLBACK_MODEL") or "").strip()
-    if raw.lower() == "none":
-        return []
-    names = [n.strip() for n in raw.split(",") if n.strip()] if raw else list(DEFAULT_FALLBACK_MODELS)
-    return [n for n in names if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,80}", n)]
 
 
 def _post_with_retries(request: urllib.request.Request) -> dict[str, Any]:

@@ -50,8 +50,7 @@ class FallbackTests(unittest.TestCase):
         self.assertEqual(result["model"], "backup-model")
         self.assertEqual(result["review_status"], "reviewed")
 
-    def test_backups_turned_off_means_no_second_call(self):
-        os.environ["LEQUTIS_REVIEWER_FALLBACK_MODEL"] = "none"
+    def test_no_fallback_configured_means_no_second_call(self):
         seen = []
 
         def transport(url, payload, headers):
@@ -78,13 +77,13 @@ class FallbackTests(unittest.TestCase):
         self.assertIn("not a verdict on the code", summaries)
         self.assertNotEqual(result["verdict"], "pass")
 
-    def test_key_or_request_error_does_not_try_the_fallback(self):
+    def test_client_error_does_not_try_the_fallback(self):
         os.environ["LEQUTIS_REVIEWER_FALLBACK_MODEL"] = "backup-model"
         seen = []
 
         def transport(url, payload, headers):
             seen.append(payload["model"])
-            raise RuntimeError("http_403")
+            raise RuntimeError("http_404")
 
         result = reviewer.review(DIFF, CRITERIA, transport=transport)
         self.assertEqual(len(seen), 1)
@@ -112,67 +111,6 @@ class FallbackTests(unittest.TestCase):
             os.environ.pop("LEQUTIS_REVIEWER_API_URL", None)
         self.assertEqual(result["verdict"], "fail_closed")
         self.assertIn("paid_provider_refused", json.dumps(result["findings"]))
-
-    # -- Built-in backups (9 Dec 2026: three 429s in one morning) ------------
-
-    def test_with_no_repo_variable_the_built_in_backups_are_tried_in_order(self):
-        seen = []
-
-        def transport(url, payload, headers):
-            seen.append(payload["model"])
-            if payload["model"] != reviewer.DEFAULT_FALLBACK_MODELS[-1]:
-                raise RuntimeError("http_429")
-            return PASS
-
-        result = reviewer.review(DIFF, CRITERIA, transport=transport)
-        self.assertEqual(seen, [reviewer.DEFAULT_MODEL, *reviewer.DEFAULT_FALLBACK_MODELS])
-        self.assertEqual(result["verdict"], "pass")
-        self.assertEqual(result["model"], reviewer.DEFAULT_FALLBACK_MODELS[-1])
-
-    def test_built_in_backups_are_free_gemini_models(self):
-        for name in reviewer.DEFAULT_FALLBACK_MODELS:
-            self.assertTrue(name.startswith("gemini-"), name)
-            self.assertTrue(
-                reviewer.resolve_endpoint(name, None).startswith("https://" + reviewer.GEMINI_HOST + "/"))
-
-    def test_a_model_that_is_not_served_moves_on_to_the_next(self):
-        seen = []
-
-        def transport(url, payload, headers):
-            seen.append(payload["model"])
-            if payload["model"] == reviewer.DEFAULT_MODEL:
-                raise RuntimeError("http_404")
-            return PASS
-
-        result = reviewer.review(DIFF, CRITERIA, transport=transport)
-        self.assertEqual(len(seen), 2)
-        self.assertEqual(result["verdict"], "pass")
-
-    def test_every_model_busy_or_missing_still_fails_closed(self):
-        errors = iter(["http_429", "http_404", "http_503"])
-
-        def transport(url, payload, headers):
-            raise RuntimeError(next(errors))
-
-        result = reviewer.review(DIFF, CRITERIA, transport=transport)
-        self.assertEqual(result["verdict"], "fail_closed")
-        self.assertEqual(result["review_status"], "unreviewed")
-        self.assertFalse(result["in_scope"])
-
-    def test_a_backup_cannot_pass_a_block(self):
-        block = {"choices": [{"message": {"content": json.dumps(
-            {"verdict": "block", "in_scope": True, "findings": [{"severity": "blocking", "summary": "x"}]})}}]}
-
-        def transport(url, payload, headers):
-            if payload["model"] == reviewer.DEFAULT_MODEL:
-                raise RuntimeError("http_429")
-            return block
-
-        self.assertEqual(reviewer.review(DIFF, CRITERIA, transport=transport)["verdict"], "block")
-
-    def test_repo_variable_can_name_its_own_list_and_odd_names_are_dropped(self):
-        os.environ["LEQUTIS_REVIEWER_FALLBACK_MODEL"] = "gemini-a, gemini-b ,../evil?x=1"
-        self.assertEqual(reviewer.fallback_models(), ["gemini-a", "gemini-b"])
 
 
 if __name__ == "__main__":
