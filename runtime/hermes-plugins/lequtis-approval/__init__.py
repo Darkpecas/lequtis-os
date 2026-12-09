@@ -170,6 +170,9 @@ def _answer(verdict: str, source) -> str:
         return f"⛔ LeQutis answer refused ({who}). Only Alan's own allowlisted chat can do this."
     platform = who.split(":", 1)[0]
     res = _run_lequtis(["answer-open", verdict, platform, _message_ref(platform, source)])
+    if res.get("ok") and res.get("duplicate"):
+        return (f"✅ Already noted: {verdict.upper()} to “{res.get('question', '')}”. "
+                f"Nothing new stored (memory {str(res.get('memory_id', ''))[:8]}).")
     if res.get("ok"):
         return (f"✅ Noted: {verdict.upper()} to “{res.get('question', '')}”\n"
                 f"{AFTER[verdict]} (memory {str(res.get('memory_id', ''))[:8]})")

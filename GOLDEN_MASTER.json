@@ -33,9 +33,9 @@
       "sha256": "f6b9ddea2c3c579841428a0e6adbf96af6eafe6d76f11f9fc61b1c11a9e61632"
     },
     {
-      "bytes": 113752,
+      "bytes": 115019,
       "path": "core/lequtis.py",
-      "sha256": "d5c520a4b0aaf917f1e415f2f4d79cc78254886bf233395ed9a2eb4a0f3b8bb0"
+      "sha256": "d6cc08b8a67d99985e97fed2ce06d05a5956ead7baf50e31014a26d10cb49626"
     },
     {
       "bytes": 16046,
@@ -77,6 +77,6 @@
     "core",
     "database/schema.sql"
   ],
-  "manifest_sha256": "8cda12a783ae8fb6025e952d2a43d954907d2171e1e9a804188faa26252d4c44",
+  "manifest_sha256": "49de3020781ba50f4910a1bcd6812487fbff0e2622e5a9d41ee5e1f7f113c2f5",
   "schema": "lequtis-golden-master-v1"
 }

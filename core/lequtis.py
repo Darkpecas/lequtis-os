@@ -26,7 +26,7 @@ import tempfile
 import time
 import uuid
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable
 
@@ -893,6 +893,17 @@ def record_answer(
     return {"memory_id": mid, **body}
 
 
+def _within(created: Any, window: timedelta) -> bool:
+    """True if a stored timestamp is no older than window (unreadable -> False)."""
+    try:
+        when = datetime.fromisoformat(str(created))
+    except ValueError:
+        return False
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=timezone.utc)
+    return datetime.now(timezone.utc) - when <= window
+
+
 def _today(override: str | None = None) -> str:
     return override or datetime.now(timezone.utc).date().isoformat()
 
@@ -908,6 +919,18 @@ def answer_open_question(
     q = nightly_review.open_question(nightly_report_dir(), _today(today))
     if q is None:
         return {"ok": False, "reason": "no_open_question"}
+    # A double tap must not store a second answer: if the newest answer to this
+    # question came in while it is still open and already says the same thing,
+    # return that one. (Older answers do not count, so a fresh "no" after a
+    # 30-day pause still restarts the pause.)
+    window = timedelta(days=nightly_review.OPEN_QUESTION_DAYS + 1)
+    prior = [a for a in nightly_review.load_answers(connect) if a["code"] == q["code"]]
+    if prior and prior[-1]["verdict"] == verdict and _within(prior[-1]["created"], window):
+        last = prior[-1]
+        return {"ok": True, "duplicate": True, "question_date": q["date"], "question": q["text"],
+                "memory_id": last["memory_id"], "code": last["code"], "verdict": last["verdict"],
+                "source": last.get("source"), "message_id": last.get("message_id"),
+                "sha256": last.get("sha256")}
     stored = record_answer(q["code"], verdict, source, message_id)
     return {"ok": True, "question_date": q["date"], "question": q["text"], **stored}
 

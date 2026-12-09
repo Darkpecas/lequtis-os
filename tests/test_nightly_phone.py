@@ -133,6 +133,38 @@ class PhoneQuestionTests(unittest.TestCase):
         self.assertEqual(out["reason"], "bad_verdict")
         self.assertEqual(self.events("alan.answer"), [])
 
+    def test_a_double_tap_stores_one_answer(self):
+        self.night_with_question()
+        first = json.loads(self.cli("answer-open", "yes", "telegram", "telegram:msg:1", "--today", "2026-12-11").stdout)
+        again = json.loads(self.cli("answer-open", "yes", "telegram", "telegram:msg:2", "--today", "2026-12-11").stdout)
+        self.assertTrue(again["ok"])
+        self.assertTrue(again["duplicate"])
+        self.assertEqual(again["memory_id"], first["memory_id"])
+        self.assertEqual(len(self.events("alan.answer")), 1)
+        with closing(sqlite3.connect(self.db)) as db:
+            (n,) = db.execute("SELECT count(*) FROM memory WHERE kind='alan_answer'").fetchone()
+        self.assertEqual(n, 1)
+
+    def test_a_changed_mind_is_stored_and_the_newest_answer_wins(self):
+        self.night_with_question()
+        self.cli("answer-open", "yes", "telegram", "a", "--today", "2026-12-11")
+        out = json.loads(self.cli("answer-open", "no", "telegram", "b", "--today", "2026-12-11").stdout)
+        self.assertNotIn("duplicate", out)
+        self.assertEqual([a["verdict"] for a in self.events("alan.answer")], ["yes", "no"])
+        self.cli("nightly", "2026-12-13")
+        doc = json.loads((self.db.parent / "nightly" / "2026-12-13.json").read_text(encoding="utf-8"))
+        self.assertEqual([s["code"] for s in doc["suppressed"]], ["missed_nights"])
+
+    def test_the_decision_and_its_receipt_are_still_there_later(self):
+        self.night_with_question()
+        out = json.loads(self.cli("answer-open", "no", "telegram", "telegram:msg:9", "--today", "2026-12-11").stdout)
+        with closing(sqlite3.connect(self.db)) as db:
+            (content,) = db.execute("SELECT content FROM memory WHERE id=?", (out["memory_id"],)).fetchone()
+        stored = json.loads(content)
+        self.assertEqual((stored["verdict"], stored["message_id"]), ("no", "telegram:msg:9"))
+        self.assertEqual(stored["sha256"], out["sha256"])
+        self.assertTrue(json.loads(self.cli("verify-events").stdout)["valid"])
+
     def test_the_tap_changes_the_next_nights_question(self):
         self.night_with_question()
         self.cli("answer-open", "no", "telegram", "m", "--today", "2026-12-11")
@@ -168,6 +200,16 @@ class PhoneQuestionTests(unittest.TestCase):
         self.assertEqual(len(answers), 1)
         self.assertEqual(answers[0]["verdict"], "yes")
         self.assertEqual(answers[0]["message_id"], "telegram:msg:555")
+
+    def test_plugin_double_tap_says_already_noted(self):
+        self.night_with_question()
+        mod = self.plugin_against_disposable_db()
+        with mock.patch.dict(os.environ, {**self.env, "TELEGRAM_ALLOWED_USERS": ALAN}, clear=True), \
+                mock.patch.object(mod, "_run_lequtis", wraps=lambda args: self._kernel(mod, args)):
+            mod._yes("", source=source(mid="1"))
+            reply = mod._yes("", source=source(mid="2"))
+        self.assertIn("Already noted: YES", reply, reply)
+        self.assertEqual(len(self.events("alan.answer")), 1)
 
     def _kernel(self, mod, args):
         """The plugin's kernel call, pinned to the question's day for the test."""
