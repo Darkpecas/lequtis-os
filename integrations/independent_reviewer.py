@@ -202,6 +202,16 @@ def review(
     if result["verdict"] == "block" and (not diff.strip() or truncated):
         return result
     caller = transport or default_transport
+    global _deadline
+    _deadline = time.monotonic() + review_budget()
+    try:
+        return _review_models(result, packet, caller, truncated, diff)
+    finally:
+        _deadline = None
+
+
+def _review_models(result, packet, caller, truncated, diff):
+    """Ask the primary model, then the backups, within one shared time budget."""
     primary = os.environ.get("LEQUTIS_REVIEWER_MODEL") or DEFAULT_MODEL
     models = [primary]
     for name in fallback_models():
@@ -209,6 +219,9 @@ def review(
             models.append(name)
     failure: Exception | None = None
     for model in models:
+        if _remaining() <= MIN_ATTEMPT_SECONDS:
+            failure = RuntimeError(BUDGET_EXHAUSTED)
+            break
         try:
             payload = {
                 "model": model,
@@ -235,7 +248,7 @@ def review(
         result["in_scope"] = False
         detail = type(failure).__name__
         # Only our own short codes (for example http_404) are safe to echo; never model or key text.
-        if isinstance(failure, RuntimeError) and re.fullmatch(r"(http_\d{3}|paid_provider_refused)", str(failure)):
+        if isinstance(failure, RuntimeError) and re.fullmatch(r"(http_\d{3}|paid_provider_refused|" + BUDGET_EXHAUSTED + ")", str(failure)):
             detail += ":" + str(failure)
         result["findings"].append(_finding("blocking", "reviewer_api_error: " + detail))
         result["findings"].append(_finding(
@@ -289,6 +302,31 @@ def default_transport(url: str, payload: dict[str, Any], _headers: dict[str, str
 
 # Delays before each retry. Gemini answers 429/5xx during overload; those are transient.
 RETRY_DELAYS = (5, 15, 45)
+
+# One time budget shared by the primary model and every backup, so the job
+# (timeout-minutes: 10 in lequtis-independent-review.yml) always has time left
+# to post its verdict, including an UNREVIEWED one. Setup and publishing need
+# about two minutes, so the models get at most seven.
+REVIEW_BUDGET_SECONDS = 420
+MIN_ATTEMPT_SECONDS = 10
+BUDGET_EXHAUSTED = "review_budget_exhausted"
+_deadline: float | None = None
+
+
+def review_budget() -> float:
+    """Seconds the models may use in total (env override, clamped to 30..480)."""
+    try:
+        value = float(os.environ.get("LEQUTIS_REVIEWER_BUDGET_SECONDS") or REVIEW_BUDGET_SECONDS)
+    except ValueError:
+        value = REVIEW_BUDGET_SECONDS
+    return max(30.0, min(480.0, value))
+
+
+def _remaining() -> float:
+    """Seconds left in the shared budget (unbounded outside a review)."""
+    if _deadline is None:
+        return float("inf")
+    return _deadline - time.monotonic()
 TRANSIENT_HTTP = frozenset({429, 500, 502, 503, 504})
 
 
@@ -314,19 +352,27 @@ def fallback_models() -> list[str]:
     return [n for n in names if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,80}", n)]
 
 
+def _retry_fits(attempt: int) -> bool:
+    """True if waiting RETRY_DELAYS[attempt] still leaves time for one more request."""
+    return _remaining() - RETRY_DELAYS[attempt] > MIN_ATTEMPT_SECONDS
+
+
 def _post_with_retries(request: urllib.request.Request) -> dict[str, Any]:
     attempts = len(RETRY_DELAYS) + 1
     for attempt in range(attempts):
+        left = _remaining()
+        if left <= MIN_ATTEMPT_SECONDS:
+            raise RuntimeError(BUDGET_EXHAUSTED)
         try:
-            with urllib.request.urlopen(request, timeout=60) as response:
+            with urllib.request.urlopen(request, timeout=min(60.0, left)) as response:
                 return json.loads(response.read().decode("utf-8"))
         except urllib.error.HTTPError as exc:
-            if exc.code in TRANSIENT_HTTP and attempt < attempts - 1:
+            if exc.code in TRANSIENT_HTTP and attempt < attempts - 1 and _retry_fits(attempt):
                 time.sleep(RETRY_DELAYS[attempt])
                 continue
             raise RuntimeError("http_" + str(exc.code)) from exc
         except (urllib.error.URLError, TimeoutError):
-            if attempt < attempts - 1:
+            if attempt < attempts - 1 and _retry_fits(attempt):
                 time.sleep(RETRY_DELAYS[attempt])
                 continue
             raise
