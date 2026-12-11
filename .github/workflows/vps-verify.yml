@@ -22,7 +22,21 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Check secrets
+        id: gate
+        env:
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+        run: |
+          if [ -z "$VPS_SSH_KEY" ] || [ -z "$VPS_HOST" ]; then
+            echo "::warning title=VPS NOT VERIFIED::VPS_HOST / VPS_SSH_KEY secrets are not set; nothing ran on the VPS."
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Configure SSH
+        if: steps.gate.outputs.ready == 'true'
         env:
           VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
           VPS_HOST: ${{ secrets.VPS_HOST }}
@@ -37,6 +51,7 @@ jobs:
           ssh-keygen -lf ~/.ssh/known_hosts
 
       - name: Ship repo and run checks on VPS
+        if: steps.gate.outputs.ready == 'true'
         env:
           VPS_HOST: ${{ secrets.VPS_HOST }}
         run: |
