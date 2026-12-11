@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>AgentOS and Grokbot</title>
+<link rel="stylesheet" href="shared/style.css">
+<style>
+.pick { display:grid; gap:12px; margin-top:12px; }
+.pick a { display:block; background:var(--card); border:1px solid var(--line); border-radius:16px; padding:18px; color:var(--ink); text-decoration:none; }
+.pick b { display:block; font-size:19px; margin-bottom:4px; }
+</style>
+</head>
+<body>
+<header><h1>Choose an app</h1></header>
+<main>
+  <p class="small">Both apps share one connection setting and run on any model: Ollama, llama.cpp, LM Studio, or any OpenAI-compatible server. Free to run on your own model.</p>
+  <div class="pick">
+    <a href="agentos/index.html"><b>AgentOS</b><span class="small">A home screen of agents. Make your own.</span></a>
+    <a href="grokbot/index.html"><b>Grokbot</b><span class="small">Witty, direct chat with Fun and Regular modes.</span></a>
+  </div>
+</main>
+<script src="shared/llm.js"></script>
+</body>
+</html>

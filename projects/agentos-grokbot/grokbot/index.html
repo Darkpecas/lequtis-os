@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Grokbot">
+<title>Grokbot</title>
+<link rel="stylesheet" href="../shared/style.css">
+<style>
+.modes { display:flex; background:var(--bg); border:1px solid var(--line); border-radius:10px; padding:2px; }
+.modes button { border:0; background:transparent; padding:6px 10px; border-radius:8px; cursor:pointer; color:var(--mute); }
+.modes button.on { background:var(--card); color:var(--ink); box-shadow:0 1px 2px rgba(0,0,0,.15); }
+.empty { text-align:center; color:var(--mute); margin-top:20vh; }
+.empty b { display:block; font-size:28px; color:var(--ink); margin-bottom:8px; }
+</style>
+</head>
+<body>
+<header>
+  <h1 id="title">Grokbot</h1>
+  <div class="modes" role="group" aria-label="Personality">
+    <button id="m-fun">Fun</button><button id="m-reg">Regular</button>
+  </div>
+  <button class="btn ghost" id="new">New</button>
+  <button class="btn ghost" id="set">Settings</button>
+</header>
+<main>
+  <section id="chat">
+    <div class="empty" id="empty"><b>Ask me anything</b>Witty, direct, runs on any model you connect.</div>
+    <div class="log" id="log"></div>
+    <div class="composer">
+      <textarea id="input" rows="1" placeholder="Ask Grokbot…"></textarea>
+      <button class="btn" id="send">Send</button>
+    </div>
+  </section>
+  <section id="settings" class="hidden"></section>
+</main>
+<script src="../shared/llm.js"></script>
+<script>
+const PROMPTS = {
+  fun: 'You are Grokbot: witty, irreverent and direct, with a dry sense of humour. Stay truthful, say when you are unsure, and keep answers tight.',
+  regular: 'You are Grokbot: a direct, truthful and concise assistant. Say when you are unsure.'
+};
+const KEY = 'grokbot.chat';
+const st = (() => { try { return JSON.parse(localStorage.getItem(KEY)) || {}; } catch { return {}; } })();
+let mode = st.mode === 'regular' ? 'regular' : 'fun';
+let msgs = Array.isArray(st.msgs) ? st.msgs : [];
+let busy = null;
+const $ = id => document.getElementById(id);
+
+function persist() { try { localStorage.setItem(KEY, JSON.stringify({ mode, msgs })); } catch {} }
+function bubble(text, who) {
+  const d = document.createElement('div');
+  d.className = 'msg ' + who; d.textContent = text;
+  $('log').appendChild(d); d.scrollIntoView({ block: 'end' });
+  $('empty').classList.add('hidden');
+  return d;
+}
+function render() {
+  $('log').innerHTML = '';
+  $('empty').classList.toggle('hidden', msgs.length > 0);
+  msgs.forEach(m => bubble(m.content, m.role === 'user' ? 'user' : 'bot'));
+  $('m-fun').classList.toggle('on', mode === 'fun');
+  $('m-reg').classList.toggle('on', mode === 'regular');
+}
+function setBusy(on) {
+  $('send').textContent = on ? 'Stop' : 'Send';
+}
+async function send() {
+  if (busy) { busy.abort(); return; }
+  const text = $('input').value.trim();
+  if (!text) return;
+  $('input').value = '';
+  msgs.push({ role: 'user', content: text }); bubble(text, 'user'); persist();
+  const out = bubble('…', 'bot'); let acc = '';
+  busy = new AbortController(); setBusy(true);
+  try {
+    await LLM.chat([{ role: 'system', content: PROMPTS[mode] }, ...msgs], c => { acc += c; out.textContent = acc; }, busy.signal);
+  } catch (e) {
+    if (e.name !== 'AbortError') acc = acc || ('Could not reach the model: ' + e.message + '\nCheck Settings.');
+  }
+  out.textContent = acc || '(stopped)';
+  if (acc) { msgs.push({ role: 'assistant', content: acc }); persist(); }
+  busy = null; setBusy(false);
+}
+
+$('send').onclick = send;
+$('input').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } });
+$('m-fun').onclick = () => { mode = 'fun'; persist(); render(); };
+$('m-reg').onclick = () => { mode = 'regular'; persist(); render(); };
+$('new').onclick = () => { if (busy) busy.abort(); msgs = []; persist(); render(); };
+$('set').onclick = () => {
+  const showing = !$('settings').classList.contains('hidden');
+  $('settings').classList.toggle('hidden', showing); $('chat').classList.toggle('hidden', !showing);
+  if (!showing) LLM.settingsForm($('settings'), () => { $('settings').classList.add('hidden'); $('chat').classList.remove('hidden'); });
+};
+render();
+</script>
+</body>
+</html>
