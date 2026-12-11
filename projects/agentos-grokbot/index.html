@@ -3,178 +3,23 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="apple-mobile-web-app-capable" content="yes">
-<title>AgentOS Grokbot</title>
+<title>AgentOS and Grokbot</title>
+<link rel="stylesheet" href="shared/style.css">
 <style>
-:root { --bg:#f5f5f7; --card:#fff; --ink:#1d1d1f; --mute:#6e6e73; --accent:#0a84ff; --line:#d2d2d7; }
-@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { --bg:#000; --card:#1c1c1e; --ink:#f5f5f7; --mute:#98989d; --accent:#0a84ff; --line:#38383a; } }
-:root[data-theme="dark"] { --bg:#000; --card:#1c1c1e; --ink:#f5f5f7; --mute:#98989d; --accent:#0a84ff; --line:#38383a; }
-* { box-sizing: border-box; }
-body { margin:0; background:var(--bg); color:var(--ink); font:16px -apple-system,system-ui,sans-serif; min-height:100dvh; }
-header { position:sticky; top:0; padding:14px 16px; padding-top:calc(14px + env(safe-area-inset-top)); background:var(--card); border-bottom:1px solid var(--line); display:flex; align-items:center; gap:10px; z-index:2; }
-header h1 { font-size:18px; margin:0; flex:1; }
-button, select, input, textarea { font:inherit; color:inherit; }
-.btn { background:var(--accent); color:#fff; border:0; border-radius:10px; padding:9px 14px; cursor:pointer; }
-.btn.ghost { background:transparent; color:var(--accent); padding:6px 8px; }
-main { padding:16px; max-width:720px; margin:0 auto; padding-bottom:calc(16px + env(safe-area-inset-bottom)); }
-.grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(150px,1fr)); gap:12px; }
-.tile { background:var(--card); border:1px solid var(--line); border-radius:16px; padding:16px; text-align:left; cursor:pointer; }
-.tile b { display:block; font-size:17px; margin-bottom:6px; }
-.tile span { color:var(--mute); font-size:14px; }
-.panel { background:var(--card); border:1px solid var(--line); border-radius:16px; padding:14px; margin-bottom:14px; }
-label { display:block; font-size:13px; color:var(--mute); margin:10px 0 4px; }
-input, select, textarea { width:100%; background:var(--bg); border:1px solid var(--line); border-radius:10px; padding:10px; }
-#log { display:flex; flex-direction:column; gap:10px; margin-bottom:12px; }
-.msg { max-width:88%; padding:10px 13px; border-radius:16px; white-space:pre-wrap; word-wrap:break-word; line-height:1.4; }
-.user { align-self:flex-end; background:var(--accent); color:#fff; }
-.bot { align-self:flex-start; background:var(--card); border:1px solid var(--line); }
-.row { display:flex; gap:8px; align-items:flex-end; position:sticky; bottom:calc(0px + env(safe-area-inset-bottom)); background:var(--bg); padding-top:8px; }
-.row textarea { resize:none; min-height:44px; max-height:140px; }
-.hidden { display:none !important; }
-.small { font-size:13px; color:var(--mute); }
+.pick { display:grid; gap:12px; margin-top:12px; }
+.pick a { display:block; background:var(--card); border:1px solid var(--line); border-radius:16px; padding:18px; color:var(--ink); text-decoration:none; }
+.pick b { display:block; font-size:19px; margin-bottom:4px; }
 </style>
 </head>
 <body>
-<header>
-  <button class="btn ghost hidden" id="back">‹ Back</button>
-  <h1 id="title">AgentOS</h1>
-  <button class="btn ghost" id="settingsBtn">Settings</button>
-</header>
+<header><h1>Choose an app</h1></header>
 <main>
-  <!-- HOME: agent launcher -->
-  <section id="home">
-    <p class="small">Pick an agent. Every agent talks to whichever model you connect: local (free) or any OpenAI-compatible endpoint.</p>
-    <div class="grid" id="agents"></div>
-  </section>
-
-  <!-- CHAT: Grok-style chat -->
-  <section id="chat" class="hidden">
-    <div id="log"></div>
-    <div class="row">
-      <textarea id="input" rows="1" placeholder="Ask anything…"></textarea>
-      <button class="btn" id="send">Send</button>
-    </div>
-  </section>
-
-  <!-- SETTINGS: universal LLM backend -->
-  <section id="settings" class="hidden">
-    <div class="panel">
-      <label>Backend</label>
-      <select id="provider">
-        <option value="ollama">Ollama (local, free)</option>
-        <option value="openai">OpenAI-compatible (llama.cpp, LM Studio, vLLM, any host)</option>
-        <option value="demo">Demo (no model, offline)</option>
-      </select>
-      <label>Base URL</label>
-      <input id="baseUrl" placeholder="http://localhost:11434">
-      <label>Model name</label>
-      <input id="model" placeholder="llama3.1">
-      <label>API key (optional, only if your endpoint needs one)</label>
-      <input id="apiKey" type="password" placeholder="leave empty for local">
-      <label>Theme</label>
-      <select id="theme"><option value="auto">Auto</option><option value="light">Light</option><option value="dark">Dark</option></select>
-      <p class="small">Keys and settings stay in this browser only (localStorage). Nothing is sent anywhere except the endpoint you set.</p>
-      <button class="btn" id="saveSettings">Save</button>
-    </div>
-  </section>
+  <p class="small">Both apps share one connection setting and run on any model: Ollama, llama.cpp, LM Studio, or any OpenAI-compatible server. Free to run on your own model.</p>
+  <div class="pick">
+    <a href="agentos/index.html"><b>AgentOS</b><span class="small">A home screen of agents. Make your own.</span></a>
+    <a href="grokbot/index.html"><b>Grokbot</b><span class="small">Witty, direct chat with Fun and Regular modes.</span></a>
+  </div>
 </main>
-
-<script>
-// ---------- Universal LLM adapter: one call, any backend ----------
-const store = {
-  get(k, d) { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } },
-  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} }
-};
-let cfg = Object.assign({ provider:'demo', baseUrl:'http://localhost:11434', model:'llama3.1', apiKey:'', theme:'auto' }, store.get('cfg', {}));
-
-async function llm(messages, onChunk) {
-  if (cfg.provider === 'demo') {
-    const reply = 'Demo mode: no model connected. Open Settings and point me at Ollama or an OpenAI-compatible server to get real answers.';
-    for (const w of reply.split(' ')) { onChunk(w + ' '); await new Promise(r => setTimeout(r, 25)); }
-    return;
-  }
-  const base = cfg.baseUrl.replace(/\/+$/, '');
-  const headers = { 'Content-Type': 'application/json' };
-  if (cfg.apiKey) headers.Authorization = 'Bearer ' + cfg.apiKey;
-  if (cfg.provider === 'ollama') {
-    const res = await fetch(base + '/api/chat', { method:'POST', headers, body: JSON.stringify({ model: cfg.model, messages, stream: true }) });
-    if (!res.ok) throw new Error('Ollama HTTP ' + res.status);
-    await readStream(res, line => { const j = JSON.parse(line); if (j.message?.content) onChunk(j.message.content); });
-  } else {
-    const res = await fetch(base + '/v1/chat/completions', { method:'POST', headers, body: JSON.stringify({ model: cfg.model, messages, stream: true }) });
-    if (!res.ok) throw new Error('HTTP ' + res.status);
-    await readStream(res, line => {
-      if (!line.startsWith('data:')) return; const d = line.slice(5).trim();
-      if (d === '[DONE]') return; const j = JSON.parse(d);
-      const c = j.choices?.[0]?.delta?.content; if (c) onChunk(c);
-    });
-  }
-}
-async function readStream(res, onLine) {
-  const reader = res.body.getReader(); const dec = new TextDecoder(); let buf = '';
-  while (true) {
-    const { value, done } = await reader.read(); if (done) break;
-    buf += dec.decode(value, { stream: true });
-    let i; while ((i = buf.indexOf('\n')) >= 0) { const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1); if (line) onLine(line); }
-  }
-  if (buf.trim()) onLine(buf.trim());
-}
-
-// ---------- Agents (the "AgentOS" apps) ----------
-const AGENTS = [
-  { id:'grok', name:'Grokbot', blurb:'Witty, direct chat. Like the Grok feel.', system:'You are a witty, direct, truthful assistant. Be concise, funny when it fits, and tell it like it is.' },
-  { id:'rea', name:'REA Assistant', blurb:'Property & rental help (Irish context).', system:'You are a careful assistant for Irish property and rental questions. Say when you are not certain and suggest checking official sources.' },
-  { id:'mcu', name:'Microcontroller', blurb:'ESP32 / Arduino / MicroPython help.', system:'You are an expert embedded engineer for ESP32, Arduino and MicroPython. Give short bulleted answers and working code.' },
-  { id:'coder', name:'Code Helper', blurb:'Python, JS and debugging.', system:'You are a senior developer. Explain fixes briefly and show minimal, correct code.' }
-];
-let current = null, history = [];
-
-function renderHome() {
-  const el = document.getElementById('agents'); el.innerHTML = '';
-  AGENTS.forEach(a => {
-    const t = document.createElement('button'); t.className = 'tile';
-    t.innerHTML = `<b>${a.name}</b><span>${a.blurb}</span>`;
-    t.onclick = () => openAgent(a); el.appendChild(t);
-  });
-}
-function show(id) { ['home','chat','settings'].forEach(s => document.getElementById(s).classList.toggle('hidden', s !== id)); }
-function openAgent(a) {
-  current = a; history = [{ role:'system', content:a.system }];
-  document.getElementById('title').textContent = a.name;
-  document.getElementById('log').innerHTML = '';
-  document.getElementById('back').classList.remove('hidden');
-  show('chat'); document.getElementById('input').focus();
-}
-function bubble(text, who) {
-  const d = document.createElement('div'); d.className = 'msg ' + who; d.textContent = text;
-  document.getElementById('log').appendChild(d); d.scrollIntoView({ block:'end' }); return d;
-}
-async function send() {
-  const input = document.getElementById('input'); const text = input.value.trim();
-  if (!text || !current) return; input.value = '';
-  bubble(text, 'user'); history.push({ role:'user', content:text });
-  const out = bubble('…', 'bot'); let acc = '';
-  try {
-    await llm(history, chunk => { acc += chunk; out.textContent = acc; });
-    history.push({ role:'assistant', content:acc });
-  } catch (e) { out.textContent = 'Could not reach the model: ' + e.message + '\nCheck Settings.'; }
-}
-
-// ---------- Wiring ----------
-document.getElementById('back').onclick = () => { document.getElementById('back').classList.add('hidden'); document.getElementById('title').textContent = 'AgentOS'; show('home'); };
-document.getElementById('settingsBtn').onclick = () => {
-  document.getElementById('provider').value = cfg.provider; document.getElementById('baseUrl').value = cfg.baseUrl;
-  document.getElementById('model').value = cfg.model; document.getElementById('apiKey').value = cfg.apiKey;
-  document.getElementById('theme').value = cfg.theme; show('settings');
-};
-document.getElementById('saveSettings').onclick = () => {
-  cfg = { provider:provider.value, baseUrl:baseUrl.value.trim() || 'http://localhost:11434', model:model.value.trim(), apiKey:apiKey.value.trim(), theme:theme.value };
-  store.set('cfg', cfg); applyTheme(); show(current ? 'chat' : 'home');
-};
-function applyTheme() { document.documentElement.dataset.theme = cfg.theme === 'auto' ? '' : cfg.theme; }
-document.getElementById('send').onclick = send;
-document.getElementById('input').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } });
-applyTheme(); renderHome();
-</script>
+<script src="shared/llm.js"></script>
 </body>
 </html>
