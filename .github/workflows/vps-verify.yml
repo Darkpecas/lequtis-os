@@ -1,0 +1,62 @@
+name: vps-verify
+
+# Runs doctor.sh + smoke.sh on the production VPS over SSH.
+# Needs repo secrets: VPS_SSH_KEY (private key), VPS_HOST (IP or hostname).
+on:
+  workflow_dispatch:
+  push:
+    branches: [claude/kernel-execution-verifier-945onp]
+    paths: [.github/workflows/vps-verify.yml]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: vps-verify
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure SSH
+        env:
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+        run: |
+          set -euo pipefail
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$VPS_SSH_KEY" > ~/.ssh/vps_key
+          chmod 600 ~/.ssh/vps_key
+          ssh-keyscan -T 10 -t ed25519 "$VPS_HOST" > ~/.ssh/known_hosts
+          test -s ~/.ssh/known_hosts
+          echo "Host key fingerprint seen by runner:"
+          ssh-keygen -lf ~/.ssh/known_hosts
+
+      - name: Ship repo and run checks on VPS
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+        run: |
+          set -euo pipefail
+          SSH="ssh -i $HOME/.ssh/vps_key -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=15"
+          tar --exclude=.git -czf - . | $SSH "root@$VPS_HOST" '
+            set -euo pipefail
+            d="$(mktemp -d /tmp/lequtis-verify.XXXXXX)"
+            trap "rm -rf \"$d\"" EXIT
+            tar -xzf - -C "$d"
+            cd "$d"
+            echo "=== host: $(hostname) | $(. /etc/os-release; echo $PRETTY_NAME) | $(python3 --version) ==="
+            bash doctor.sh
+            bash tests/smoke.sh
+            echo "=== VPS VERIFIED: doctor.sh + smoke.sh passed on $(hostname) at $(date -u +%FT%TZ) ==="
+          ' | tee vps-verify.log
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: vps-verify-log
+          path: vps-verify.log
+          if-no-files-found: ignore
