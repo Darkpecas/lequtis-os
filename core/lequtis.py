@@ -26,7 +26,7 @@ import tempfile
 import time
 import uuid
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable
 
@@ -891,6 +891,69 @@ def record_answer(
          "message_id": message_id, "sha256": body["sha256"]},
     )
     return {"memory_id": mid, **body}
+
+
+def _within(created: Any, window: timedelta) -> bool:
+    """True if a stored timestamp is no older than window (unreadable -> False)."""
+    try:
+        when = datetime.fromisoformat(str(created))
+    except ValueError:
+        return False
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=timezone.utc)
+    return datetime.now(timezone.utc) - when <= window
+
+
+def _today(override: str | None = None) -> str:
+    return override or datetime.now(timezone.utc).date().isoformat()
+
+
+def answer_open_question(
+    verdict: str, source: str = "cli", message_id: str | None = None, today: str | None = None
+) -> dict[str, Any]:
+    """Answer the question Alan was last shown (the phone tap path).
+
+    Only a delivered question can be answered: a tap after the 03:00 review
+    but before the 11:00 delivery answers yesterday's question, which is the
+    one on his screen, never the newer one he has not seen.
+    """
+    import fcntl
+
+    import nightly_review
+
+    if verdict not in nightly_review.ANSWER_VERDICTS:
+        return {"ok": False, "reason": "bad_verdict"}
+    report_dir = nightly_report_dir()
+    report_dir.mkdir(parents=True, exist_ok=True)
+    # One answer at a time: the duplicate check and the store happen under one
+    # lock, so two taps racing each other still store one answer.
+    with open(report_dir / ".answer.lock", "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        return _answer_delivered(verdict, source, message_id, _today(today), report_dir)
+
+
+def _answer_delivered(
+    verdict: str, source: str, message_id: str | None, today: str, report_dir: Path
+) -> dict[str, Any]:
+    import nightly_review
+
+    q = nightly_review.delivered_question(report_dir, today)
+    if q is None:
+        return {"ok": False, "reason": "no_open_question"}
+    # A double tap must not store a second answer: if the newest answer to this
+    # question came in while it is still open and already says the same thing,
+    # return that one. (Older answers do not count, so a fresh "no" after a
+    # 30-day pause still restarts the pause.)
+    window = timedelta(days=nightly_review.OPEN_QUESTION_DAYS + 1)
+    prior = [a for a in nightly_review.load_answers(connect) if a["code"] == q["code"]]
+    if prior and prior[-1]["verdict"] == verdict and _within(prior[-1]["created"], window):
+        last = prior[-1]
+        return {"ok": True, "duplicate": True, "question_date": q["date"], "question": q["text"],
+                "memory_id": last["memory_id"], "code": last["code"], "verdict": last["verdict"],
+                "source": last.get("source"), "message_id": last.get("message_id"),
+                "sha256": last.get("sha256")}
+    stored = record_answer(q["code"], verdict, source, message_id)
+    return {"ok": True, "question_date": q["date"], "question": q["text"], **stored}
 
 
 def nightly_goal_key(date: str) -> str:
@@ -3086,7 +3149,7 @@ def main() -> None:
     if len(argv) < 2:
         print(
             "LeQutis commands: init | status | heartbeat | remember | goal | "
-            "loop | nightly | answer | run-once | recover | retry | verify | verify-events | "
+            "loop | nightly | answer | question | answer-open | run-once | recover | retry | verify | verify-events | "
             "verify-independent | unfinished | complete | commit | claim | "
             "cancel | migrate | daemon | sources | assimilate | ingest | "
             "search | gates | seed-gates | skills | parity"
@@ -3151,6 +3214,52 @@ def main() -> None:
         except ValueError as exc:
             raise SystemExit(str(exc))
         print(json.dumps(result, indent=2, sort_keys=True))
+
+    elif cmd == "question":
+        # question [--json] [--deliver] [--today DATE]: her question for Alan's phone.
+        # Plain output is the message itself, or nothing (so nothing is sent).
+        # --deliver records that Alan is being shown it: taps answer that one.
+        import nightly_review
+
+        args = argv[2:]
+        today = None
+        if "--today" in args:
+            today = args[args.index("--today") + 1]
+        report_dir = nightly_report_dir()
+        day = _today(today)
+        q = nightly_review.open_question(report_dir, day)
+        if "--json" in args:
+            out = q
+        else:
+            message = nightly_review.phone_message(report_dir, day)
+            out = q if message else None
+        if out and "--deliver" in args:
+            record = nightly_review.mark_delivered(report_dir, out, datetime.now(timezone.utc).isoformat())
+            event("nightly.question_delivered", record)
+        if "--json" in args:
+            print(json.dumps({"open": q is not None, **(q or {})}, sort_keys=True))
+        elif out:
+            print(message)
+
+    elif cmd == "answer-open":
+        # answer-open yes|no|later [SOURCE] [MESSAGE_ID] [--today DATE]
+        args = [a for a in argv[2:]]
+        today = None
+        if "--today" in args:
+            i = args.index("--today")
+            today = args[i + 1]
+            del args[i : i + 2]
+        if not args:
+            raise SystemExit("answer-open usage: answer-open yes|no|later [SOURCE] [MESSAGE_ID]")
+        result = answer_open_question(
+            args[0],
+            args[1] if len(args) > 1 else "cli",
+            args[2] if len(args) > 2 else None,
+            today,
+        )
+        print(json.dumps(result, sort_keys=True))
+        if not result["ok"]:
+            raise SystemExit(1)
 
     elif cmd == "run-once":
         result = run_once()

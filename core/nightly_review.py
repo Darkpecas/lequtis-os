@@ -33,11 +33,14 @@ for an unrelated one.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
+import re
 import shutil
 import sqlite3
+import tempfile
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -257,12 +260,20 @@ def briefing_lines(date: str, findings: list[dict[str, Any]], decision: dict[str
 
 
 def _atomic_write(path: Path, text: str) -> None:
-    tmp = path.with_name(path.name + ".tmp")
-    with open(tmp, "w", encoding="utf-8") as fh:
-        fh.write(text)
-        fh.flush()
-        os.fsync(fh.fileno())
-    os.replace(tmp, path)
+    # Each writer gets its own temporary file, so two overlapping writes (the
+    # 11:00 delivery and /lq_question) never rename one out from under the other.
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=path.name + ".", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(text)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, path)
+    except BaseException:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(tmp)
+        raise
 
 
 def canonical_sha256(document: dict[str, Any]) -> str:
@@ -305,6 +316,124 @@ def review(
     _atomic_write(report_dir / f"{date}.json", json.dumps({**report, "sha256": digest}, indent=2, sort_keys=True) + "\n")
     _atomic_write(report_dir / "latest.txt", "\n".join(lines) + "\n")
     return {**report, "sha256": digest, "report_path": str(report_dir / f"{date}.json")}
+
+
+# ---------------------------------------------------------------------------
+# The phone: Hermes carries the question at 11:00 (after Alan's quiet hours)
+# and Alan answers with one tap. The kernel decides what is open; Hermes only
+# delivers the text and passes the tap back.
+# ---------------------------------------------------------------------------
+
+ANSWER_COMMANDS = {"yes": "/lq_yes", "no": "/lq_no", "later": "/lq_later"}
+OPEN_QUESTION_DAYS = 1  # a question can be answered on its day and the next
+
+
+def latest_report(report_dir: Path) -> dict[str, Any] | None:
+    """The newest nightly report on disk, or None."""
+    names = sorted(p for p in report_dir.glob("????-??-??.json")) if report_dir.is_dir() else []
+    for path in reversed(names):
+        try:
+            return json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+    return None
+
+
+def open_question(report_dir: Path, today: str) -> dict[str, Any] | None:
+    """The question Alan can still answer today, or None.
+
+    Only the newest report counts, and only if it is from today or yesterday,
+    so an old question can never be answered by mistake.
+    """
+    report = latest_report(report_dir)
+    if not report or not report.get("question"):
+        return None
+    if not _still_open(report["date"], today):
+        return None
+    return _question_view(report)
+
+
+def _still_open(date: str, today: str) -> bool:
+    try:
+        age = (datetime.fromisoformat(today).date() - datetime.fromisoformat(date).date()).days
+    except ValueError:
+        return False
+    return 0 <= age <= OPEN_QUESTION_DAYS
+
+
+def report_for(report_dir: Path, date: str) -> dict[str, Any] | None:
+    """The nightly report for one date, or None."""
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(date)):
+        return None
+    try:
+        return json.loads((report_dir / f"{date}.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+# The question Alan was actually shown. A tap answers this one, never a newer
+# report he has not seen yet (Codex review on #80).
+DELIVERED_FILE = "delivered.json"
+
+
+def mark_delivered(report_dir: Path, q: dict[str, Any], at: str) -> dict[str, Any]:
+    """Record that question q was shown to Alan (atomic replace)."""
+    record = {"date": q["date"], "code": q["code"], "report_sha256": q.get("report_sha256"), "delivered_at": at}
+    _atomic_write(report_dir / DELIVERED_FILE, json.dumps(record, sort_keys=True) + "\n")
+    return record
+
+
+def delivered_question(report_dir: Path, today: str) -> dict[str, Any] | None:
+    """The last question shown to Alan, if he can still answer it today."""
+    try:
+        record = json.loads((report_dir / DELIVERED_FILE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(record, dict) or not _still_open(str(record.get("date")), today):
+        return None
+    report = report_for(report_dir, record["date"])
+    if not report or not report.get("question"):
+        return None
+    if report["question"].get("code") != record.get("code") or report.get("sha256") != record.get("report_sha256"):
+        return None  # the report changed after delivery: answer nothing rather than the wrong thing
+    return _question_view(report)
+
+
+def _question_view(report: dict[str, Any]) -> dict[str, Any]:
+    q = report["question"]
+    because = next(
+        (s.get("because") for s in report.get("suggestions", []) if s.get("code") == q["code"]),
+        None,
+    )
+    return {
+        "date": report["date"],
+        "code": q["code"],
+        "text": q["text"],
+        "because": because,
+        "checks_passed": report.get("checks_passed"),
+        "checks_total": report.get("checks_total"),
+        "report_sha256": report.get("sha256"),
+    }
+
+
+def phone_message(report_dir: Path, today: str) -> str:
+    """Today's question as one short phone message, or '' when there is nothing to ask.
+
+    Only a report dated today is sent, so the 11:00 delivery never repeats
+    yesterday's question.
+    """
+    q = open_question(report_dir, today)
+    if not q or q["date"] != today:
+        return ""
+    lines = [
+        f"🌙 LeQutis nightly check {q['date']}: {q['checks_passed']} of {q['checks_total']} passed.",
+        "",
+        q["text"],
+    ]
+    if q["because"]:
+        lines.append(f"({q['because']}.)")
+    lines += ["", "Tap one:  " + "   ".join(ANSWER_COMMANDS[v] for v in ANSWER_VERDICTS)]
+    return "\n".join(lines)
 
 
 def answer_record(code: str, verdict: str, source: str, message_id: str | None = None) -> str:
