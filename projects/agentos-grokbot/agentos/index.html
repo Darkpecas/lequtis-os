@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="AgentOS">
+<title>AgentOS</title>
+<link rel="stylesheet" href="../shared/style.css">
+<style>
+.grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(150px, 1fr)); gap:12px; }
+.tile { background:var(--card); border:1px solid var(--line); border-radius:16px; padding:16px; text-align:left; cursor:pointer; min-height:96px; }
+.tile b { display:block; font-size:17px; margin-bottom:6px; }
+.tile span { color:var(--mute); font-size:14px; }
+.tile.add { border-style:dashed; color:var(--accent); display:flex; align-items:center; justify-content:center; font-size:17px; }
+.actions { display:flex; gap:8px; margin-top:12px; }
+</style>
+</head>
+<body>
+<header>
+  <button class="btn ghost hidden" id="back">‹ Home</button>
+  <h1 id="title">AgentOS</h1>
+  <button class="btn ghost hidden" id="clear">Clear</button>
+  <button class="btn ghost" id="set">Settings</button>
+</header>
+<main>
+  <section id="home">
+    <p class="small">Your agents. Each one runs on whichever model you connect in Settings.</p>
+    <div class="grid" id="grid"></div>
+  </section>
+  <section id="editor" class="hidden">
+    <div class="panel">
+      <label for="e-name">Agent name</label><input id="e-name" maxlength="40">
+      <label for="e-blurb">One-line description</label><input id="e-blurb" maxlength="80">
+      <label for="e-system">Instructions (how the agent behaves)</label><textarea id="e-system" rows="6"></textarea>
+      <div class="actions">
+        <button class="btn" id="e-save">Save agent</button>
+        <button class="btn danger hidden" id="e-del">Delete</button>
+      </div>
+    </div>
+  </section>
+  <section id="chat" class="hidden">
+    <div class="log" id="log"></div>
+    <div class="composer">
+      <textarea id="input" rows="1" placeholder="Message…"></textarea>
+      <button class="btn" id="send">Send</button>
+    </div>
+  </section>
+  <section id="settings" class="hidden"></section>
+</main>
+<script src="../shared/llm.js"></script>
+<script>
+const BUILT_IN = [
+  { id: 'planner', name: 'Planner', blurb: 'Breaks goals into steps.', system: 'You turn goals into short, ordered action plans with clear next steps.' },
+  { id: 'rea', name: 'REA Assistant', blurb: 'Property & rental help (Ireland).', system: 'You help with Irish property and rental questions. Say when you are not certain and point to official sources.' },
+  { id: 'mcu', name: 'Microcontroller', blurb: 'ESP32 / Arduino / MicroPython.', system: 'You are an expert embedded engineer for ESP32, Arduino and MicroPython. Give short bulleted answers and working code.' },
+  { id: 'design', name: 'Interior Design', blurb: 'Layouts, lighting, materials.', system: 'You are an interior architect. Give practical layout, lighting and material advice with rough costs.' },
+  { id: 'coder', name: 'Code Helper', blurb: 'Python, JS and debugging.', system: 'You are a senior developer. Explain fixes briefly and show minimal, correct code.' }
+];
+const read = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } };
+const write = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} };
+let custom = read('agentos.agents', []);
+let current = null, editing = null, history = [], busy = null;
+const $ = id => document.getElementById(id);
+const all = () => BUILT_IN.concat(custom);
+
+function show(id) {
+  ['home', 'editor', 'chat', 'settings'].forEach(s => $(s).classList.toggle('hidden', s !== id));
+  $('back').classList.toggle('hidden', id === 'home');
+  $('clear').classList.toggle('hidden', id !== 'chat');
+  if (id === 'home') $('title').textContent = 'AgentOS';
+}
+function renderHome() {
+  const g = $('grid'); g.innerHTML = '';
+  all().forEach(a => {
+    const t = document.createElement('button'); t.className = 'tile';
+    const b = document.createElement('b'); b.textContent = a.name;
+    const s = document.createElement('span'); s.textContent = a.blurb;
+    t.append(b, s);
+    t.onclick = () => openAgent(a);
+    if (a.custom) t.oncontextmenu = e => { e.preventDefault(); openEditor(a); };
+    g.appendChild(t);
+  });
+  const add = document.createElement('button'); add.className = 'tile add'; add.textContent = '+ New agent';
+  add.onclick = () => openEditor(null); g.appendChild(add);
+  show('home');
+}
+function openEditor(a) {
+  editing = a;
+  $('title').textContent = a ? 'Edit agent' : 'New agent';
+  $('e-name').value = a ? a.name : ''; $('e-blurb').value = a ? a.blurb : ''; $('e-system').value = a ? a.system : '';
+  $('e-del').classList.toggle('hidden', !a);
+  show('editor');
+}
+$('e-save').onclick = () => {
+  const name = $('e-name').value.trim(), system = $('e-system').value.trim();
+  if (!name || !system) { alert('Give the agent a name and instructions.'); return; }
+  const blurb = $('e-blurb').value.trim();
+  if (editing) Object.assign(editing, { name, blurb, system });
+  else custom.push({ id: 'c' + Date.now(), name, blurb, system, custom: true });
+  write('agentos.agents', custom); renderHome();
+};
+$('e-del').onclick = () => {
+  if (!editing || !confirm('Delete "' + editing.name + '"?')) return;
+  custom = custom.filter(a => a !== editing);
+  try { localStorage.removeItem('agentos.hist.' + editing.id); } catch {}
+  write('agentos.agents', custom); renderHome();
+};
+
+function bubble(text, who) {
+  const d = document.createElement('div'); d.className = 'msg ' + who; d.textContent = text;
+  $('log').appendChild(d); d.scrollIntoView({ block: 'end' }); return d;
+}
+function openAgent(a) {
+  current = a; history = read('agentos.hist.' + a.id, []);
+  $('title').textContent = a.name; $('log').innerHTML = '';
+  history.forEach(m => bubble(m.content, m.role === 'user' ? 'user' : 'bot'));
+  show('chat'); $('input').focus();
+}
+async function send() {
+  if (busy) { busy.abort(); return; }
+  const text = $('input').value.trim(); if (!text || !current) return;
+  $('input').value = '';
+  history.push({ role: 'user', content: text }); bubble(text, 'user');
+  const out = bubble('…', 'bot'); let acc = '';
+  busy = new AbortController(); $('send').textContent = 'Stop';
+  try {
+    await LLM.chat([{ role: 'system', content: current.system }, ...history], c => { acc += c; out.textContent = acc; }, busy.signal);
+  } catch (e) {
+    if (e.name !== 'AbortError') acc = acc || ('Could not reach the model: ' + e.message + '\nCheck Settings.');
+  }
+  out.textContent = acc || '(stopped)';
+  if (acc) history.push({ role: 'assistant', content: acc });
+  write('agentos.hist.' + current.id, history);
+  busy = null; $('send').textContent = 'Send';
+}
+$('send').onclick = send;
+$('input').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } });
+$('clear').onclick = () => { if (!current) return; history = []; write('agentos.hist.' + current.id, []); $('log').innerHTML = ''; };
+$('back').onclick = () => { if (busy) busy.abort(); current = null; renderHome(); };
+$('set').onclick = () => {
+  $('title').textContent = 'Settings';
+  LLM.settingsForm($('settings'), () => current ? openAgent(current) : renderHome());
+  show('settings');
+};
+renderHome();
+</script>
+</body>
+</html>
