@@ -32,6 +32,10 @@ Google Drive is often connected in Desktop Cursor but **not** in a given cloud
 agent run. If Drive MCP shows `needsAuth`, drop Doc exports into
 `knowledge/inbox/google_docs/` instead of re-prompting auth.
 
+## Phone app
+
+A free, read-only iPhone app for viewing agenda, memory and evidence: see [`app/README.md`](app/README.md).
+
 ## Architecture
 
 - `core/` — living kernel + autonomous loop

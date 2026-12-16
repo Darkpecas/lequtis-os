@@ -560,12 +560,21 @@ def commit_records(cwd: str, base: str, head: str) -> list[dict[str, str]]:
 
 
 def _tracked_text(cwd: str, path: str) -> str | None:
-    proc = _git(cwd, "show", "HEAD:" + path)
+    # Read bytes: binary files (images, etc.) are not valid UTF-8 and must be
+    # skipped, not crash the gate before it writes a receipt.
+    proc = subprocess.run(
+        ["git", "-C", cwd, "show", "HEAD:" + path],
+        capture_output=True,
+        check=False,
+    )
     if proc.returncode != 0:
         return None
-    if "\0" in proc.stdout:
+    if b"\0" in proc.stdout:
         return None
-    return proc.stdout
+    try:
+        return proc.stdout.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
 
 
 def duplicate_blobs(cwd: str, files: list[str]) -> list[str]:

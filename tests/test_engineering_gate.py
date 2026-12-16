@@ -238,6 +238,28 @@ class EngineeringGateTests(unittest.TestCase):
             )
             self.assertEqual(len(shas.stdout.split()), 6)
 
+    def test_binary_file_in_a_pr_does_not_crash_context(self):
+        # Regression: a PNG (non-UTF-8 header 0x89) made `context` raise
+        # UnicodeDecodeError, so the gate wrote no receipt and failed the PR.
+        png = b"\x89PNG\r\n\x1a\n" + bytes(range(256)) * 4
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            git(root, "init", "-b", "main")
+            (root / "note.txt").write_text("base\n", encoding="utf-8")
+            git(root, "add", "note.txt")
+            git(root, "commit", "-m", "base")
+            git(root, "checkout", "-b", "images")
+            (root / "icon.png").write_bytes(png)
+            (root / "doc.md").write_text("a text file long enough to be scanned for duplicates\n", encoding="utf-8")
+            git(root, "add", "icon.png", "doc.md")
+            git(root, "commit", "-m", "add image and doc")
+            self.assertIsNone(gate._tracked_text(str(root), "icon.png"))
+            self.assertEqual(gate.duplicate_blobs(str(root), ["icon.png", "doc.md"]), [])
+            ctx = gate.git_context(str(root), "main", "HEAD", [], True)
+            self.assertIn("icon.png", ctx["files"])
+            self.assertNotIn("icon.png", ctx["changed_files"])
+            self.assertIn("doc.md", ctx["changed_files"])
+
     def test_a_reapplied_patch_is_a_duplicate_of_base(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
