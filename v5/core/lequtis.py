@@ -15,6 +15,8 @@ Systems so far:
   v5.4  red-team fixes: reanchor advancing past the anchored prefix needs a recorded
         operator decision; liveness checks pid start time against pid reuse; a goal
         that crashes its worker MAX_CRASHES times is parked.
+  v5.4.2 attempt cap counts every failed attempt (crashed, rejected, other), not only
+        crashes, so a goal whose verification keeps failing is parked too.
 """
 from __future__ import annotations
 
@@ -31,7 +33,7 @@ from pathlib import Path
 SCHEMA_REVISION = "lequtis-os-kernel-5.4"
 GENESIS = "0" * 64
 EVIDENCE_LABEL = "LOCAL PROOF, NOT LIVE VPS VERIFIED"
-MAX_CRASHES = 3
+MAX_ATTEMPTS = 3  # failed executions of any kind (crashed, rejected, error) before a goal is parked
 HERE = Path(__file__).resolve().parent
 VERIFIER = HERE / "verifier_main.py"
 
@@ -150,7 +152,12 @@ def init() -> dict:
         if "worker_start" not in cols:
             db.execute("ALTER TABLE executions ADD COLUMN worker_start TEXT")
         db.execute("BEGIN IMMEDIATE")
-        db.execute("INSERT OR REPLACE INTO identity(key,value) VALUES('schema_revision',?)", (SCHEMA_REVISION,))
+        # Never relabel an existing database: set the revision only when it is absent.
+        db.execute("INSERT OR IGNORE INTO identity(key,value) VALUES('schema_revision',?)", (SCHEMA_REVISION,))
+        rev = db.execute("SELECT value FROM identity WHERE key='schema_revision'").fetchone()
+        if rev["value"] != SCHEMA_REVISION:
+            db.execute("ROLLBACK")
+            raise SystemExit(f"schema guard: database is {rev['value']}, not {SCHEMA_REVISION}")
         db.execute("COMMIT")
         count = db.execute("SELECT COUNT(*) FROM events").fetchone()[0]
     # Never re-create a missing anchor over an existing chain: that would reset trust to genesis.
@@ -322,13 +329,13 @@ def recover() -> dict:
             db.execute("DELETE FROM memory_staging WHERE execution_id=?", (ex["id"],))
             db.execute("UPDATE executions SET status='failed', reason='crashed', finished=? WHERE id=?", (ts, ex["id"]))
             db.execute("UPDATE tasks SET status='failed', error='crashed', updated=? WHERE id=?", (ts, ex["task_id"]))
-            crashes = db.execute("SELECT COUNT(*) FROM executions WHERE agenda_id=? AND reason='crashed'",
+            failures = db.execute("SELECT COUNT(*) FROM executions WHERE agenda_id=? AND status='failed'",
                                  (ex["agenda_id"],)).fetchone()[0]
-            goal_status = "parked" if crashes >= MAX_CRASHES else "open"
+            goal_status = "parked" if failures >= MAX_ATTEMPTS else "open"
             db.execute("UPDATE agenda SET status=?, updated=? WHERE id=? AND status='running'", (goal_status, ts, ex["agenda_id"]))
             _append_event(db, "execution.recovered", {"execution_id": ex["id"], "task_id": ex["task_id"],
                                                       "agenda_id": ex["agenda_id"], "correlation_id": ex["correlation_id"],
-                                                      "crashes": crashes, "goal_status": goal_status})
+                                                      "failed_attempts": failures, "goal_status": goal_status})
             recovered.append(ex["correlation_id"])
         db.execute("COMMIT")
     if recovered:
@@ -374,13 +381,17 @@ def run_once() -> dict:
             db.execute("DELETE FROM memory_staging WHERE execution_id=?", (exec_id,))
             db.execute("UPDATE executions SET status='failed', reason=?, finished=? WHERE id=?", (reason, ts, exec_id))
             db.execute("UPDATE tasks SET status='failed', error=?, updated=? WHERE id=?", (reason, ts, task_id))
-            db.execute("UPDATE agenda SET status=?, updated=? WHERE id=?", ("parked" if park else "open", ts, g["id"]))
+            # Count every failed attempt for this goal (crashed, rejected, unsupported, error), not only crashes.
+            attempts = db.execute("SELECT COUNT(*) FROM executions WHERE agenda_id=? AND status='failed'",
+                                  (g["id"],)).fetchone()[0]
+            goal_status = "parked" if park or attempts >= MAX_ATTEMPTS else "open"
+            db.execute("UPDATE agenda SET status=?, updated=? WHERE id=?", (goal_status, ts, g["id"]))
             _append_event(db, "execution.failed", {"execution_id": exec_id, "reason": reason, "correlation_id": corr,
-                                                   "goal_status": "parked" if park else "open"})
+                                                   "attempts": attempts, "goal_status": goal_status})
             db.execute("COMMIT")
         _sync_anchor()
         return {"status": "failed", "reason": reason, "agenda_id": g["id"], "correlation_id": corr,
-                "evidence_label": EVIDENCE_LABEL}
+                "attempts": attempts, "goal_status": goal_status, "evidence_label": EVIDENCE_LABEL}
 
     if action != "remember":
         return fail("unsupported_action", park=True)

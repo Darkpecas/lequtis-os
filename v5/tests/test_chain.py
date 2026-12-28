@@ -282,7 +282,7 @@ class ChainTests(unittest.TestCase):
     def test_repeated_crashes_park_the_goal(self):
         lequtis.init()
         lequtis.add_goal("remember: one")
-        for i in range(lequtis.MAX_CRASHES):
+        for i in range(lequtis.MAX_ATTEMPTS):
             with lequtis.connect() as db:
                 db.execute("BEGIN IMMEDIATE")
                 g = db.execute("SELECT * FROM agenda WHERE status='open'").fetchone()
@@ -294,6 +294,45 @@ class ChainTests(unittest.TestCase):
             lequtis.recover()
         self.assertEqual(lequtis.connect().execute("SELECT status FROM agenda").fetchone()[0], "parked")
         self.assertEqual(lequtis.run_once()["status"], "idle")
+
+    def test_repeated_rejections_park_the_goal(self):
+        lequtis.init()
+        lequtis.add_goal("remember: one")
+        forced = {"verdict": "rejected", "reason": "forced", "verifier_pid": 123, "worker_self_report_consulted": False}
+        with mock.patch.object(lequtis, "_verify", return_value=forced):
+            for i in range(lequtis.MAX_ATTEMPTS):
+                r = lequtis.run_once()
+                self.assertEqual(r["status"], "failed")
+                expected = "parked" if i == lequtis.MAX_ATTEMPTS - 1 else "open"
+                self.assertEqual(r["goal_status"], expected)
+        self.assertEqual(self._count("memory"), 0)
+        self.assertEqual(lequtis.connect().execute("SELECT status FROM agenda").fetchone()[0], "parked")
+        self.assertEqual(lequtis.run_once()["status"], "idle")
+
+    def test_rejection_then_success_still_completes(self):
+        lequtis.init()
+        lequtis.add_goal("remember: one")
+        forced = {"verdict": "rejected", "reason": "forced", "verifier_pid": 123, "worker_self_report_consulted": False}
+        with mock.patch.object(lequtis, "_verify", return_value=forced):
+            self.assertEqual(lequtis.run_once()["status"], "failed")
+        r = lequtis.run_once()
+        self.assertEqual(r["status"], "succeeded")
+        self.assertEqual(lequtis.connect().execute("SELECT status FROM agenda").fetchone()[0], "complete")
+
+    def test_init_refuses_to_relabel_a_mismatched_schema(self):
+        lequtis.init()
+        with lequtis.connect() as db:
+            db.execute("DELETE FROM identity WHERE key='schema_revision'")
+        self.assertEqual(lequtis.init()["schema"], lequtis.SCHEMA_REVISION)
+        with lequtis.connect() as db:
+            self.assertEqual(db.execute("SELECT value FROM identity WHERE key='schema_revision'").fetchone()[0],
+                             lequtis.SCHEMA_REVISION)
+            db.execute("UPDATE identity SET value='lequtis-os-kernel-OLD' WHERE key='schema_revision'")
+        with self.assertRaises(SystemExit):
+            lequtis.init()
+        with lequtis.connect() as db:
+            self.assertEqual(db.execute("SELECT value FROM identity WHERE key='schema_revision'").fetchone()[0],
+                             "lequtis-os-kernel-OLD")
 
     def test_anchor_write_leaves_no_temp_and_survives_two_writers(self):
         lequtis.init()

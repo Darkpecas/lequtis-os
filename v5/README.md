@@ -1,4 +1,4 @@
-# LeQutis v5.4 — skeleton
+# LeQutis v5.4.2 — skeleton
 
 Built like a human: skeleton first, then systems added one at a time.
 This is the skeleton only. Each later system plugs into it without changing the spine.
@@ -20,7 +20,8 @@ This is the skeleton only. Each later system plugs into it without changing the 
    The verifier never reads the worker's self-report, and the parent cross-checks the verifier's
    stdout against the verifier's own `verifier_observations` row before accepting it. Memory is written only on `accepted`:
    execution `succeeded`, task `completed`, goal `complete`. On rejection the staged row is
-   deleted, nothing reaches memory, and the goal returns to `open`.
+   deleted, nothing reaches memory, and the goal returns to `open` while it is under the
+   attempt cap (3 failed attempts of any kind park the goal).
 5. **Audit** — every step appends to a SHA-256 hash-chained `events` table
    (`goal.created`, `goal.claimed`, `task.created`, `execution.started`, `execution.acted`,
    `execution.verified`, `state.updated`, `audit.closed`, or `execution.failed`), plus `criterion.sealed` at claim time.
@@ -35,7 +36,7 @@ This is the skeleton only. Each later system plugs into it without changing the 
 ## Run it
 
     cd /workspace/lequtis_v5
-    python3 -m unittest discover -s tests -v          # 20 tests
+    python3 -m unittest discover -s tests -v          # 23 tests
     export LEQUTIS_STATE=/tmp/lequtis-demo
     python3 core/lequtis.py init
     python3 core/lequtis.py goal "remember: the sky is blue"
@@ -54,13 +55,13 @@ artifacts in `artifacts/`. Schema revision `lequtis-os-kernel-5.4`.
 
 | System | What it adds | State |
 |---|---|---|
-| Senses / intake | more actions beyond `remember:` | not built |
+| Senses / actions | up to three local actions with deterministic criteria (DESIGN.md §3) | Kimi K3 building |
 | Approval gate | Amber/Red classification before any external act | not built |
 | Gate trust fixes | fail-closed PR gate, reviewer-author check | not built |
-| Recovery | single-transaction state+events, anchor lag vs tamper, operator-gated re-anchor, pid-start liveness, crash cap (v5.4) | built; backup/restore not built |
+| Recovery | single-transaction state+events, anchor lag vs tamper, operator-gated re-anchor, pid-start liveness, attempt cap over crashes/rejections/errors (v5.4.2) | built; backup/restore not built |
 | Review | nightly self-review over `events` | not built |
 
-v5.4 also checks worker pid start time against pid reuse and parks a goal after 3 crashes.
+v5.4 also checks worker pid start time against pid reuse. v5.4.2 counts every failed attempt (crashed, rejected, unsupported, error) and parks a goal after 3, and `init` refuses to relabel a mismatched schema revision.
 
 ## Threat model
 
