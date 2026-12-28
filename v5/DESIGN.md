@@ -627,6 +627,8 @@ state dir and does not read or write the live one. Backup dir files: `lequtis.db
 - Line numbers: the five frozen sections were cited at d1080e3 numbering (G 347–395, M 458–506,
   S 556–595, R 622–658, O 711–763). After the §5.2a notes they sit at G 347–395, M 458–506,
   S 568–607, R 634–670, O 723–775 with identical text; the section sha256 is the anchor.
+- After this §5.3b insert the same five sections sit at G 347–395, M 458–506, S 568–607,
+  R 651–687, O 740–792 (text unchanged, hashes unchanged: R 441ab421, O aabb5c6e).
 
 ### 5.4 System 7 — nightly review (R1–R4)
 

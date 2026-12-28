@@ -70,11 +70,16 @@ backup: an attacker without the key cannot forge the `mac` for a rewritten chain
 `anchor_mac_mismatch` or `anchor_unauthenticated` refuses the restore. Keep the key off the
 backup medium.
 
-A signed backup restored without the key is refused `anchor_unauthenticated` (either at restore,
-or by `verify` in the restored directory, depending on where the key is unset). Signing turned
-off by the recorded operator decision (`anchor-signing off`) is honoured in a snapshot only when
-the snapshot's own chain holds that `anchor.signing` event and its identity row agrees, exactly
-as live verify does.
+A signed backup restored without the key is refused `anchor_unauthenticated` at restore, and
+nothing is written: restore never writes a state dir it cannot vouch for. Restoring a signed
+backup with a different key is refused `anchor_mac_mismatch`. Taking a backup of a signed state
+also needs `LEQUTIS_ANCHOR_KEY_FILE` set to the right key in the operator's environment: the copy
+is verified against its anchor by the live rule, so a backup run without the key is refused
+`anchor_unauthenticated` (fail closed; the operator needs the key present for both directions).
+Signing turned off by the recorded operator decision (`anchor-signing off`) is honoured in a
+snapshot only when the snapshot's own chain holds that `anchor.signing` event and its identity
+row agrees, exactly as live verify does; a signed backup with its mac stripped and its identity
+row edited to `off` is refused `anchor_unauthenticated` with or without the key.
 
 ## Known limits
 
@@ -97,5 +102,14 @@ as live verify does.
 
 - `tests/test_system8a_frozen.py` (Q's frozen S1–S5, DESIGN at d1080e3, section sha256
   877cacb9…): 6 tests, red on c3eef29 before this implementation, green after.
-- Existing suites unchanged: 145 tests in total, green locally (fresh-clone receipt in the
-  delivery message).
+- `tests/test_system8a_extra.py` (non-frozen, Q's ruling on Oracle's five coverage gaps):
+  refused restore leaves nothing behind and the source backup byte-identical; wrong-key restore
+  refused `anchor_mac_mismatch`, no-key restore refused `anchor_unauthenticated`, backup of a
+  signed state without the key refused `anchor_unauthenticated`; spliced backup (db from one
+  backup, anchor from another) refused `anchor_mismatch` / `anchor_behind`; missing or broken
+  inputs (no source dir, no database, truncated database, garbage manifest, non-existent state)
+  give clean JSON exit 1 with no traceback; backup leaves the live anchor.json and state dir
+  listing unchanged and the copy is a single file in journal mode delete; a signed backup with
+  the mac stripped and the identity row set to `off` is refused `anchor_unauthenticated` with
+  and without the key.
+- 151 tests in total, green locally (fresh-clone receipt in the delivery message).
