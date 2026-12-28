@@ -22,6 +22,11 @@ other than recall or forget to be at least amber; M11 runs the full suite in a s
 and skips inside a child run of G10 or itself; M13 skips DESIGN.md and the frozen files
 whose own text names the machine path it forbids. Any change to this file after its
 sha256 is posted is a logged FINDING.
+FINDING S6-1 (Q, 28 Dec 20:27 UTC, no code change): M10 line 360 scanned the whole event payload
+for "4321", including memory_id, execution_id and correlation_id, which are random uuids; a uuid
+containing "4321" (seen once in a full run) failed the frozen test for no code reason (about 1 in
+770 runs). The assertion now scans the payload's content-bearing fields only, and M10 also pins
+that the payload has no keys besides memory_id, content_sha256, execution_id, correlation_id.
 Red first: on the system 5 r3 tip (2b6b222) this file fails or errors before any system 6
 implementation commit exists."""
 import hashlib
@@ -357,7 +362,9 @@ class FrozenSystem6Tests(unittest.TestCase):
         p = ev[0][1]
         self.assertEqual(p.get("memory_id"), mid)
         self.assertEqual(p.get("content_sha256"), _sha("my pin is 4321"))
-        self.assertNotIn("4321", json.dumps(p))
+        self.assertEqual(sorted(p), ["content_sha256", "correlation_id", "execution_id", "memory_id"])
+        content_fields = {k: v for k, v in p.items() if k not in ("memory_id", "execution_id", "correlation_id")}
+        self.assertNotIn("4321", json.dumps(content_fields))
         self.assertNotIn("my pin", json.dumps(p))
         self.assertTrue(lequtis.verify_chain()["ok"])
 

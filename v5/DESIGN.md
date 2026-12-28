@@ -525,6 +525,11 @@ existing anchor first, as v5.5.2 did.
   whose `content_sha256` is taken from their stored content at migration.
 - M6: a pre-5.7 row that has a `state.updated` but no `memory.created` event is accepted as
   backfilled active; `verify` does not fail it for the missing event.
+- FINDING S6-1 (Q, 28 Dec 20:27 UTC): frozen M10 scanned the whole `memory.forgotten` payload
+  for "4321", including the three random uuids (memory_id, execution_id, correlation_id); a uuid
+  containing "4321" failed one full run for no code reason. The test now scans content-bearing
+  fields only and pins the payload keys to those four. Frozen M1–M14 section unchanged
+  (2517b971); amended test file sha256 posted to the group.
 - Migration trust boundary (Oracle, 17:23 UTC): accepting pre-5.7 rows with no `memory.created`
   event as backfilled means `verify` cannot tell a backfilled row from one hand-inserted into the
   old database before migration. That is accepted for carrying old memory forward, and

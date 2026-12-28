@@ -29,6 +29,13 @@ shape is still one recorded no-op straight to 5.7.
 - M12 red first is the red receipt above.
 
 ## FINDINGs (test changes after a freeze)
+- FINDING S6-1 (Q ruling 28 Dec 20:27 UTC, test-only, no core change): `tests/test_system6_frozen.py`
+  M10 `test_m10_forgotten_event_carries_id_and_hash_not_text`. The original assertion
+  `assertNotIn("4321", json.dumps(p))` scanned the whole `memory.forgotten` payload, which carries
+  three random uuid4 fields (memory_id, execution_id, correlation_id) besides content_sha256; one
+  full run failed when a memory_id happened to contain "4321" (about 1 in 770 runs, Oracle). M10
+  now pins the payload keys to those four and scans only the content-bearing fields. File sha256
+  9f1a22d6 (was 8bbc2b56); frozen DESIGN M section 2517b971 unchanged.
 
 - FINDING 4 (accepted, Q ruling 28 Dec 18:07 UTC): `tests/test_system5_frozen.py` G9. The
   original system 5 test text, quoted here as the system 5 record: "G9 Migration. A real v5.6
