@@ -1,4 +1,4 @@
-# LeQutis v5.3 — skeleton
+# LeQutis v5.4 — skeleton
 
 Built like a human: skeleton first, then systems added one at a time.
 This is the skeleton only. Each later system plugs into it without changing the spine.
@@ -35,18 +35,18 @@ This is the skeleton only. Each later system plugs into it without changing the 
 ## Run it
 
     cd /workspace/lequtis_v5
-    python3 -m unittest discover -s tests -v          # 17 tests
+    python3 -m unittest discover -s tests -v          # 19 tests
     export LEQUTIS_STATE=/tmp/lequtis-demo
     python3 core/lequtis.py init
     python3 core/lequtis.py goal "remember: the sky is blue"
     python3 core/lequtis.py run-once                  # exit 0 on succeeded/idle, 1 on failed
     python3 core/lequtis.py status
     python3 core/lequtis.py verify
-    python3 core/lequtis.py reanchor                 # heal anchor lag after a crash
+    python3 core/lequtis.py reanchor --operator --reason 'why'   # heal anchor lag; operator decision recorded
     python3 core/lequtis.py recover                  # close runs whose worker died
 
 Environment: `LEQUTIS_STATE` (default `~/.lequtis`); SQLite database `lequtis.db`,
-artifacts in `artifacts/`. Schema revision `lequtis-os-kernel-5.3`.
+artifacts in `artifacts/`. Schema revision `lequtis-os-kernel-5.4`.
 
 `status` on a state directory that does not exist creates nothing. Python 3 stdlib only.
 
@@ -57,8 +57,10 @@ artifacts in `artifacts/`. Schema revision `lequtis-os-kernel-5.3`.
 | Senses / intake | more actions beyond `remember:` | not built |
 | Approval gate | Amber/Red classification before any external act | not built |
 | Gate trust fixes | fail-closed PR gate, reviewer-author check | not built |
-| Recovery | single-transaction state+events, anchor lag vs tamper, re-anchor, dead-run recovery (v5.3) | built; backup/restore not built |
+| Recovery | single-transaction state+events, anchor lag vs tamper, operator-gated re-anchor, pid-start liveness, crash cap (v5.4) | built; backup/restore not built |
 | Review | nightly self-review over `events` | not built |
+
+v5.4 also checks worker pid start time against pid reuse and parks a goal after 3 crashes.
 
 ## Threat model
 

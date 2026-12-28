@@ -186,11 +186,19 @@ class ChainTests(unittest.TestCase):
         v = lequtis.verify_chain()
         self.assertFalse(v["ok"])
         self.assertEqual(v["reason"], "anchor_behind")
+        # Without a recorded operator decision, reanchor refuses to bless unanchored events.
         r = lequtis.reanchor()
+        self.assertFalse(r["ok"])
+        self.assertEqual(r["reason"], "operator_decision_required")
+        self.assertEqual(r["unauthenticated_events"], 2)
+        self.assertEqual(lequtis.verify_chain()["reason"], "anchor_behind")
+        r = lequtis.reanchor(operator=True, reason="test: simulated crash")
         self.assertTrue(r["ok"])
         self.assertEqual(r["reason"], "reanchored")
         self.assertTrue(lequtis.verify_chain()["ok"])
         self.assertEqual(lequtis.reanchor()["reason"], "already_anchored")
+        types = [row[0] for row in lequtis.connect().execute("SELECT event_type FROM events ORDER BY seq")]
+        self.assertIn("anchor.reanchored", types)
 
     def test_reanchor_refuses_tampered_chain_and_foreign_anchor(self):
         lequtis.init()
@@ -256,6 +264,36 @@ class ChainTests(unittest.TestCase):
             db.execute("UPDATE executions SET worker_pid=999999")
         self.assertEqual(len(lequtis.recover()["recovered"]), 1)
         self.assertTrue(lequtis.verify_chain()["ok"])
+
+    def test_pid_reuse_does_not_keep_a_dead_run_alive(self):
+        lequtis.init()
+        lequtis.add_goal("remember: one")
+        with lequtis.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            g = db.execute("SELECT * FROM agenda WHERE status='open'").fetchone()
+            ts = lequtis.now()
+            db.execute("INSERT INTO tasks(id,agenda_id,idempotency_key,title,action,status,payload,created,updated) VALUES ('t',?,'k','remember: one','remember','running','{}',?,?)", (g["id"], ts, ts))
+            db.execute("INSERT INTO executions(id,task_id,agenda_id,correlation_id,status,criterion_sha256,worker_pid,worker_start,started) VALUES ('e','t',?,'c','running','x',?, 'not-this-process', ?)", (g["id"], os.getpid(), ts))
+            db.execute("UPDATE agenda SET status='running' WHERE id=?", (g["id"],))
+            db.execute("COMMIT")
+        # The pid is our own live pid, but its recorded start time does not match: treated as dead.
+        self.assertEqual(lequtis.recover()["recovered"], ["c"])
+
+    def test_repeated_crashes_park_the_goal(self):
+        lequtis.init()
+        lequtis.add_goal("remember: one")
+        for i in range(lequtis.MAX_CRASHES):
+            with lequtis.connect() as db:
+                db.execute("BEGIN IMMEDIATE")
+                g = db.execute("SELECT * FROM agenda WHERE status='open'").fetchone()
+                ts = lequtis.now()
+                db.execute("INSERT INTO tasks(id,agenda_id,idempotency_key,title,action,status,payload,created,updated) VALUES (?,?,?,'remember: one','remember','running','{}',?,?)", (f"t{i}", g["id"], f"k{i}", ts, ts))
+                db.execute("INSERT INTO executions(id,task_id,agenda_id,correlation_id,status,criterion_sha256,worker_pid,worker_start,started) VALUES (?,?,?,?,'running','x',999999,'0',?)", (f"e{i}", f"t{i}", g["id"], f"c{i}", ts))
+                db.execute("UPDATE agenda SET status='running' WHERE id=?", (g["id"],))
+                db.execute("COMMIT")
+            lequtis.recover()
+        self.assertEqual(lequtis.connect().execute("SELECT status FROM agenda").fetchone()[0], "parked")
+        self.assertEqual(lequtis.run_once()["status"], "idle")
 
 
 if __name__ == "__main__":

@@ -12,6 +12,9 @@ Systems so far:
         written after commit and lag is reported as `anchor_behind`, not tampering;
         `reanchor` heals only from a valid prefix; `recover` closes runs whose worker
         process is dead. See THREAT_MODEL.md for what this does and does not defend.
+  v5.4  red-team fixes: reanchor advancing past the anchored prefix needs a recorded
+        operator decision; liveness checks pid start time against pid reuse; a goal
+        that crashes its worker MAX_CRASHES times is parked.
 """
 from __future__ import annotations
 
@@ -25,9 +28,10 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
-SCHEMA_REVISION = "lequtis-os-kernel-5.3"
+SCHEMA_REVISION = "lequtis-os-kernel-5.4"
 GENESIS = "0" * 64
 EVIDENCE_LABEL = "LOCAL PROOF, NOT LIVE VPS VERIFIED"
+MAX_CRASHES = 3
 HERE = Path(__file__).resolve().parent
 VERIFIER = HERE / "verifier_main.py"
 
@@ -84,7 +88,7 @@ CREATE TABLE IF NOT EXISTS executions (
     id TEXT PRIMARY KEY, task_id TEXT NOT NULL REFERENCES tasks(id),
     agenda_id TEXT NOT NULL REFERENCES agenda(id), correlation_id TEXT UNIQUE NOT NULL,
     status TEXT NOT NULL, artifact_relpath TEXT, verifier_challenge TEXT,
-    criterion_sha256 TEXT, worker_pid INTEGER, verdict TEXT, reason TEXT,
+    criterion_sha256 TEXT, worker_pid INTEGER, worker_start TEXT, verdict TEXT, reason TEXT,
     started TEXT NOT NULL, finished TEXT);
 CREATE TABLE IF NOT EXISTS memory_staging (
     id TEXT PRIMARY KEY, execution_id TEXT NOT NULL, idempotency_key TEXT NOT NULL,
@@ -133,8 +137,11 @@ def init() -> dict:
             if rev and rev["value"] != SCHEMA_REVISION:
                 raise SystemExit(f"schema guard: database is {rev['value']}, not {SCHEMA_REVISION}")
         db.executescript(SCHEMA)
+        cols = {r["name"] for r in db.execute("PRAGMA table_info(executions)")}
+        if "worker_start" not in cols:
+            db.execute("ALTER TABLE executions ADD COLUMN worker_start TEXT")
         db.execute("BEGIN IMMEDIATE")
-        db.execute("INSERT OR IGNORE INTO identity(key,value) VALUES('schema_revision',?)", (SCHEMA_REVISION,))
+        db.execute("INSERT OR REPLACE INTO identity(key,value) VALUES('schema_revision',?)", (SCHEMA_REVISION,))
         db.execute("COMMIT")
         count = db.execute("SELECT COUNT(*) FROM events").fetchone()[0]
     # Never re-create a missing anchor over an existing chain: that would reset trust to genesis.
@@ -204,9 +211,11 @@ def verify_chain() -> dict:
     return {"ok": False, "events": len(rows), "tip": tip, "reason": rel, "anchor_events": anchor.get("events")}
 
 
-def reanchor() -> dict:
-    """Idempotent repair for a crashed anchor write. Accepts only a chain that is
-    internally valid AND extends the existing anchor (the anchor is a strict prefix)."""
+def reanchor(operator: bool = False, reason: str | None = None) -> dict:
+    """Repair for a lagging anchor. The chain must be internally valid and the anchor
+    must be a strict prefix. Advancing the anchor past the anchored prefix is only
+    allowed with a recorded operator decision, because events appended after the anchor
+    are not yet authenticated and a DB-only writer could have appended them."""
     if not db_path().exists():
         return {"ok": False, "reason": "no_database"}
     with connect() as db:
@@ -222,8 +231,18 @@ def reanchor() -> dict:
         return {"ok": False, "reason": "anchor_not_a_prefix", "anchor_events": anchor.get("events")}
     if rel == "ok":
         return {"ok": True, "reason": "already_anchored", "events": len(rows), "tip": tip}
-    _write_anchor(len(rows), tip)
-    return {"ok": True, "reason": "reanchored", "events": len(rows), "tip": tip, "from_events": anchor.get("events")}
+    if not operator:
+        return {"ok": False, "reason": "operator_decision_required", "events": len(rows), "tip": tip,
+                "anchor_events": anchor.get("events"), "unauthenticated_events": len(rows) - anchor.get("events", 0)}
+    with connect() as db:
+        db.execute("BEGIN IMMEDIATE")
+        _append_event(db, "anchor.reanchored", {"from_events": anchor.get("events"), "to_events": len(rows),
+                                                "previous_tip": tip, "operator_reason": reason or "",
+                                                "ts": now()})
+        db.execute("COMMIT")
+    _sync_anchor()
+    return {"ok": True, "reason": "reanchored", "events": len(rows), "tip": tip, "from_events": anchor.get("events"),
+            "operator_reason": reason or ""}
 
 
 def add_goal(title: str, key: str | None = None) -> dict:
@@ -253,16 +272,29 @@ def _parse_action(title: str) -> tuple[str, str]:
     return "unsupported", title
 
 
-def _pid_alive(pid) -> bool:
+def _proc_start(pid) -> str | None:
+    """Process start time (field 22 of /proc/<pid>/stat) or None if unavailable."""
+    try:
+        data = Path(f"/proc/{int(pid)}/stat").read_text()
+        return data[data.rindex(")") + 2:].split()[19]
+    except (OSError, ValueError, IndexError, TypeError):
+        return None
+
+
+def _pid_alive(pid, start: str | None = None) -> bool:
+    """True only if pid exists AND its start time matches the recorded one (guards against pid reuse)."""
     if not pid:
         return False
     try:
         os.kill(int(pid), 0)
-        return True
     except ProcessLookupError:
         return False
     except PermissionError:
-        return True
+        pass
+    live_start = _proc_start(pid)
+    if start and live_start is not None and live_start != start:
+        return False
+    return True
 
 
 def recover() -> dict:
@@ -276,14 +308,18 @@ def recover() -> dict:
         rows = db.execute("SELECT * FROM executions WHERE status='running'").fetchall()
         ts = now()
         for ex in rows:
-            if _pid_alive(ex["worker_pid"]):
+            if _pid_alive(ex["worker_pid"], ex["worker_start"]):
                 continue
             db.execute("DELETE FROM memory_staging WHERE execution_id=?", (ex["id"],))
             db.execute("UPDATE executions SET status='failed', reason='crashed', finished=? WHERE id=?", (ts, ex["id"]))
             db.execute("UPDATE tasks SET status='failed', error='crashed', updated=? WHERE id=?", (ts, ex["task_id"]))
-            db.execute("UPDATE agenda SET status='open', updated=? WHERE id=? AND status='running'", (ts, ex["agenda_id"]))
+            crashes = db.execute("SELECT COUNT(*) FROM executions WHERE agenda_id=? AND reason='crashed'",
+                                 (ex["agenda_id"],)).fetchone()[0]
+            goal_status = "parked" if crashes >= MAX_CRASHES else "open"
+            db.execute("UPDATE agenda SET status=?, updated=? WHERE id=? AND status='running'", (goal_status, ts, ex["agenda_id"]))
             _append_event(db, "execution.recovered", {"execution_id": ex["id"], "task_id": ex["task_id"],
-                                                      "agenda_id": ex["agenda_id"], "correlation_id": ex["correlation_id"]})
+                                                      "agenda_id": ex["agenda_id"], "correlation_id": ex["correlation_id"],
+                                                      "crashes": crashes, "goal_status": goal_status})
             recovered.append(ex["correlation_id"])
         db.execute("COMMIT")
     if recovered:
@@ -312,8 +348,8 @@ def run_once() -> dict:
         csha = seal(accept)
         db.execute("INSERT INTO tasks(id,agenda_id,idempotency_key,title,action,status,payload,created,updated) VALUES (?,?,?,?,?,?,?,?,?)",
                    (task_id, g["id"], tkey, g["title"], action, "running", json.dumps(payload, sort_keys=True), ts, ts))
-        db.execute("INSERT INTO executions(id,task_id,agenda_id,correlation_id,status,criterion_sha256,worker_pid,started) VALUES (?,?,?,?,?,?,?,?)",
-                   (exec_id, task_id, g["id"], corr, "running", csha, os.getpid(), ts))
+        db.execute("INSERT INTO executions(id,task_id,agenda_id,correlation_id,status,criterion_sha256,worker_pid,worker_start,started) VALUES (?,?,?,?,?,?,?,?,?)",
+                   (exec_id, task_id, g["id"], corr, "running", csha, os.getpid(), _proc_start(os.getpid()), ts))
         db.execute("UPDATE agenda SET status='running', updated=? WHERE id=?", (ts, g["id"]))
         _append_event(db, "goal.claimed", {"agenda_id": g["id"], "correlation_id": corr, "execution_id": exec_id})
         _append_event(db, "criterion.sealed", {"execution_id": exec_id, "correlation_id": corr, "criterion_sha256": csha})
@@ -449,13 +485,19 @@ def main(argv: list[str]) -> int:
         print(json.dumps(r, indent=2))
         return 0 if r["ok"] else 1
     elif cmd == "reanchor":
-        r = reanchor()
+        args = argv[2:]
+        operator = "--operator" in args
+        reason = None
+        if "--reason" in args:
+            i = args.index("--reason")
+            reason = " ".join(args[i + 1:]) or None
+        r = reanchor(operator=operator, reason=reason)
         print(json.dumps(r, indent=2))
         return 0 if r["ok"] else 1
     elif cmd == "recover":
         print(json.dumps(recover(), indent=2))
     else:
-        print("usage: lequtis.py init | goal <title> | run-once | status | verify | reanchor | recover", file=sys.stderr)
+        print("usage: lequtis.py init | goal <title> | run-once | status | verify | reanchor [--operator --reason <text>] | recover", file=sys.stderr)
         return 2
     return 0
 
