@@ -334,6 +334,24 @@ class ChainTests(unittest.TestCase):
             self.assertEqual(db.execute("SELECT value FROM identity WHERE key='schema_revision'").fetchone()[0],
                              "lequtis-os-kernel-OLD")
 
+    def test_54_state_dir_migrates_by_recorded_noop(self):
+        lequtis.init()
+        lequtis.add_goal("remember: one")
+        lequtis.run_once()
+        # Simulate a v5.4 database: same schema shape, older revision string.
+        with lequtis.connect() as db:
+            db.execute("UPDATE identity SET value='lequtis-os-kernel-5.4' WHERE key='schema_revision'")
+        r = lequtis.init()
+        self.assertEqual(r["schema"], lequtis.SCHEMA_REVISION)
+        with lequtis.connect() as db:
+            self.assertEqual(db.execute("SELECT value FROM identity WHERE key='schema_revision'").fetchone()[0],
+                             lequtis.SCHEMA_REVISION)
+            ev = [json.loads(x["payload"]) for x in db.execute("SELECT payload FROM events WHERE event_type='schema.migrated'")]
+        self.assertEqual(len(ev), 1)
+        self.assertEqual(ev[0]["kind"], "no-op")
+        self.assertEqual(ev[0]["from"], "lequtis-os-kernel-5.4")
+        self.assertTrue(lequtis.verify_chain()["ok"])
+
     def test_anchor_write_leaves_no_temp_and_survives_two_writers(self):
         lequtis.init()
         lequtis.add_goal("remember: one")

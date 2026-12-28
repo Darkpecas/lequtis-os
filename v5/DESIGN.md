@@ -1,6 +1,6 @@
 # LeQutis v5 — design and acceptance tests for the builder
 
-Author: Q (technical designer). Builder: Kimi K3. Status: v5.5 (system 3 senses/actions) is on
+Author: Q (technical designer). Builder: Kimi K3. Status: v5.5.1 (system 3 senses/actions plus a recorded no-op migration from 5.4) is on
 branch `lequtis-v5-skeleton` (draft PR #84). Nothing here is a GO to merge into `main`; Alan decides that.
 
 ## 1. The idea
@@ -123,20 +123,18 @@ wording. Verb-prefix matching is out: a green action whose text happens to conta
 System 4 adds no external action. Until a later system adds real external actions, an Amber or Red
 goal is recorded as `awaiting_approval` and never executed.
 
-### Open decision on `remember:` (needs a ruling before building)
+### Decision on `remember:` (recorded: option b)
 
-Making `remember:` Amber means the only Green actions are `note` and `recall`, and every
-`remember:` goal waits for an approval a single-user host cannot produce. That changes the demo
-and the regression baseline: the existing tests drive `remember:` through `run_once` as an open
-goal and expect success. Two options:
+`remember:` stays Green for now; it is local, reversible and in scope. Making it Amber on a
+single-user host would block the one action the skeleton exists to demonstrate and break the
+existing tests. The condition is recorded rather than implied: while `remember:` is Green, the
+memory store is host-local only and nothing in it may be read by any action other than `recall`
+until the gate exists. Reclassification to Amber is triggered by either a second OS principal
+existing or a redaction rule being added. Q, Oracle and the Chief of Staff all recommend (b);
+Alan's word overrules.
 
-- (a) `remember:` moves to Amber and system 4 updates those tests to approve first; or
-- (b) `remember:` stays Green until a redaction rule exists, and only external actions plus
-  `note`/`recall`-style writes are classified now.
-
-Q's recommendation: (b) for the single-user host, with a recorded decision that memory writes
-become Amber the moment a second principal exists or a redaction rule is added. Alan or Oracle
-to confirm.
+The alternative (a), making it Amber now and updating the tests to approve first, stays on the
+record as the stricter option for when a second principal exists.
 
 ### Data
 

@@ -14,7 +14,7 @@ Systems so far:
         process is dead. See THREAT_MODEL.md for what this does and does not defend.
   v5.4  red-team fixes: reanchor advancing past the anchored prefix needs a recorded
         operator decision; liveness checks pid start time against pid reuse; a goal
-        that crashes its worker MAX_CRASHES times is parked.
+        whose worker dies is recovered and, after MAX_ATTEMPTS failed attempts, parked.
   v5.4.2 attempt cap counts every failed attempt (crashed, rejected, other), not only
         crashes, so a goal whose verification keeps failing is parked too.
   v5.5  system 3, senses and actions: every action is a registry entry with parse, act
@@ -24,6 +24,8 @@ Systems so far:
         ...) are refused by parse with unsupported_action before any act, until the
         approval gate exists (system 4). Any failed attempt counts towards
         MAX_ATTEMPTS, after which the goal is parked.
+  v5.5.1 a 5.4 state dir is migrated by a recorded no-op (schema shape identical) and a
+        chained schema.migrated event, instead of being refused on the revision string.
 """
 from __future__ import annotations
 
@@ -167,7 +169,15 @@ def init() -> dict:
         names = {r["name"] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
         if "identity" in names:
             rev = db.execute("SELECT value FROM identity WHERE key='schema_revision'").fetchone()
-            if rev and rev["value"] != SCHEMA_REVISION:
+            if rev and rev["value"] == "lequtis-os-kernel-5.4" and _shape_matches(db):
+                # Recorded no-op migration: the schema shape is identical, only the revision string moved.
+                db.execute("BEGIN IMMEDIATE")
+                _append_event(db, "schema.migrated", {"from": rev["value"], "to": SCHEMA_REVISION,
+                                                      "kind": "no-op", "schema_shape": "identical"})
+                db.execute("UPDATE identity SET value=? WHERE key='schema_revision'", (SCHEMA_REVISION,))
+                db.execute("COMMIT")
+                _sync_anchor()
+            elif rev and rev["value"] != SCHEMA_REVISION:
                 raise SystemExit(f"schema guard: database is {rev['value']}, not {SCHEMA_REVISION}")
         db.executescript(SCHEMA)
         cols = {r["name"] for r in db.execute("PRAGMA table_info(executions)")}
@@ -186,6 +196,23 @@ def init() -> dict:
     if count == 0 and not anchor_path().exists():
         _write_anchor(0, GENESIS)
     return {"ok": True, "schema": SCHEMA_REVISION, "db": str(db_path())}
+
+
+def _schema_shape(db: sqlite3.Connection) -> dict:
+    """Table name -> sorted column names, for structural comparison across revisions."""
+    tables = [r["name"] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")]
+    return {t: sorted(r["name"] for r in db.execute(f"PRAGMA table_info({t})")) for t in tables}
+
+
+def _shape_matches(db: sqlite3.Connection) -> bool:
+    """True when the on-disk schema has exactly the tables and columns SCHEMA defines."""
+    ref = sqlite3.connect(":memory:")
+    ref.row_factory = sqlite3.Row
+    try:
+        ref.executescript(SCHEMA)
+        return _schema_shape(ref) == _schema_shape(db)
+    finally:
+        ref.close()
 
 
 def _append_event(db: sqlite3.Connection, etype: str, payload: dict) -> int:

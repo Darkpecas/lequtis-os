@@ -1,4 +1,4 @@
-# LeQutis v5.5 — skeleton with senses and actions
+# LeQutis v5.5.1 — skeleton with senses and actions
 
 Built like a human: skeleton first, then systems added one at a time.
 This is the skeleton only. Each later system plugs into it without changing the spine.
@@ -44,7 +44,7 @@ This is the skeleton only. Each later system plugs into it without changing the 
 ## Run it
 
     cd /workspace/lequtis_v5
-    python3 -m unittest discover -s tests -v          # 39 tests
+    python3 -m unittest discover -s tests -v          # 40 tests
     export LEQUTIS_STATE=/tmp/lequtis-demo
     python3 core/lequtis.py init
     python3 core/lequtis.py goal "remember: the sky is blue"
@@ -55,7 +55,10 @@ This is the skeleton only. Each later system plugs into it without changing the 
     python3 core/lequtis.py recover                  # close runs whose worker died
 
 Environment: `LEQUTIS_STATE` (default `~/.lequtis`); SQLite database `lequtis.db`,
-artifacts in `artifacts/`. Schema revision `lequtis-os-kernel-5.5`.
+artifacts in `artifacts/`. Schema revision `lequtis-os-kernel-5.5`. A `lequtis-os-kernel-5.4`
+state directory is migrated on `init` by a recorded no-op (the schema shape is identical): a
+chained `schema.migrated` event is appended and the revision string is updated; any other
+mismatched revision is refused by the guard.
 
 `status` on a state directory that does not exist creates nothing. Python 3 stdlib only.
 
