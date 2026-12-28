@@ -295,6 +295,25 @@ class ChainTests(unittest.TestCase):
         self.assertEqual(lequtis.connect().execute("SELECT status FROM agenda").fetchone()[0], "parked")
         self.assertEqual(lequtis.run_once()["status"], "idle")
 
+    def test_anchor_write_leaves_no_temp_and_survives_two_writers(self):
+        lequtis.init()
+        lequtis.add_goal("remember: one")
+        lequtis.run_once()
+        import threading
+        errors = []
+        def writer():
+            try:
+                for _ in range(25):
+                    lequtis._write_anchor(1, "a" * 64)
+            except Exception as exc:  # noqa: BLE001
+                errors.append(exc)
+        ts = [threading.Thread(target=writer) for _ in range(4)]
+        [t.start() for t in ts]; [t.join() for t in ts]
+        self.assertEqual(errors, [])
+        leftovers = list(lequtis.state_dir().glob("anchor.*.tmp"))
+        self.assertEqual(leftovers, [])
+        self.assertTrue(json.loads(lequtis.anchor_path().read_text())["tip"] == "a" * 64)
+
 
 if __name__ == "__main__":
     unittest.main()

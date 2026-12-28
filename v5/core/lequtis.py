@@ -109,9 +109,18 @@ CREATE TABLE IF NOT EXISTS events (
 
 
 def _write_anchor(count: int, tip: str) -> None:
-    tmp = anchor_path().with_suffix(".tmp")
-    tmp.write_text(json.dumps({"events": count, "tip": tip}, sort_keys=True) + "\n")
-    os.replace(tmp, anchor_path())
+    # Per-pid, exclusively created temp file so concurrent writers cannot clobber each other.
+    tmp = anchor_path().with_name(f"anchor.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp")
+    fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps({"events": count, "tip": tip}, sort_keys=True) + "\n")
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, anchor_path())
+    finally:
+        if tmp.exists():
+            tmp.unlink()
 
 
 def _read_anchor() -> dict | None:

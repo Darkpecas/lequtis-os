@@ -35,7 +35,7 @@ This is the skeleton only. Each later system plugs into it without changing the 
 ## Run it
 
     cd /workspace/lequtis_v5
-    python3 -m unittest discover -s tests -v          # 19 tests
+    python3 -m unittest discover -s tests -v          # 20 tests
     export LEQUTIS_STATE=/tmp/lequtis-demo
     python3 core/lequtis.py init
     python3 core/lequtis.py goal "remember: the sky is blue"

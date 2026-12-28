@@ -65,7 +65,7 @@ gains with a test). A new action is done only when all of these hold:
 - **A5 no external side effect without the gate.** Any action that would touch the outside world
   (send, buy, call, post, delete) cannot be added until system 5 exists; until then it must be
   refused by `parse` with `unsupported_action` and a test proving that.
-- **A6 full suite green** (19 existing tests plus the new ones) from a fresh clone.
+- **A6 full suite green** (20 existing tests plus the new ones) from a fresh clone.
 
 ## 4. Known gaps (do not paper over)
 
