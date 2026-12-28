@@ -627,8 +627,9 @@ state dir and does not read or write the live one. Backup dir files: `lequtis.db
 - Line numbers: the five frozen sections were cited at d1080e3 numbering (G 347–395, M 458–506,
   S 556–595, R 622–658, O 711–763). After the §5.2a notes they sit at G 347–395, M 458–506,
   S 568–607, R 634–670, O 723–775 with identical text; the section sha256 is the anchor.
-- After this §5.3b insert the same five sections sit at G 347–395, M 458–506, S 568–607,
-  R 651–687, O 740–792 (text unchanged, hashes unchanged: R 441ab421, O aabb5c6e).
+- At commit 938bb83 the same five sections sat at G 347–395, M 458–506, S 568–607, R 651–687,
+  O 740–792 (text unchanged, hashes unchanged: R 441ab421, O aabb5c6e). Later notes inserts
+  shift line numbers again; the section sha256 is the anchor, never the line number.
 
 ### 5.4 System 7 — nightly review (R1–R4)
 
@@ -689,6 +690,15 @@ report_sha256}. `from_seq` is the seq of the last `review.closed` event, or 0 wh
 - The review report carries counts, event types and ids only: never memory content, never task
   payloads or goal arguments. Only `recall` may read memory content (M9); the review reads the
   `events` table's type and ids, `agenda.status`, `executions.status` and similar metadata.
+- R3 range arithmetic (Q ruling, 28 Dec 20:22 UTC, FINDING S7-1, before any implementation):
+  ranges are half-open (from_seq, to_seq]: counts cover events with seq strictly greater than
+  from_seq up to and including to_seq. from_seq is the seq of the previous review.closed, which
+  is appended right after the previous tip, so next from_seq == previous to_seq + 1. The frozen
+  text above says from_seq equals the previous review.closed seq; that is the rule. Kimi's first
+  test file misread it as previous to_seq (impossible together with its own closed[i].seq ==
+  to_seq + 1 check) and stored the payload dict where the report path was meant. Amended test
+  file: lines 228, 240, 248 and the docstring convention, sha256 8b2c5313… (was aa06007e…);
+  R1, R2, R4, R5 unchanged. The frozen section is not edited.
 
 ### 5.5 System 8b — outbox (O1–O5)
 

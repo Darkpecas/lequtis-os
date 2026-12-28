@@ -12,6 +12,11 @@ implementation. (b) line 248 asserted next from_seq == previous to_seq, contradi
 frozen rule (from_seq is the seq of the previous review.closed, which is appended after the
 previous tip, so from_seq == previous to_seq + 1) and the test's own line 246. R1, R2, R4 and
 R5 were unchanged. Amended lines: 228, 240, 248. No implementation existed when this was made.
+FINDING S7-1b (Q, 28 Dec 20:22 UTC, same file, still before any implementation): the
+docstring convention line for R3 repeated the same wrong wording ("next from_seq == previous
+to_seq"); it now reads "next from_seq == previous to_seq + 1", matching the frozen DESIGN
+text (from_seq equals the seq of the previous review.closed). The frozen DESIGN section is
+unchanged; the clarification is recorded in DESIGN section 5.4a notes.
 
 Conventions the frozen text leaves to the test file, disclosed to the group before the
 first run:
@@ -28,7 +33,8 @@ first run:
     review.closed exists, so the first review covers every event. The review.closed event it
     appends is not in its own range.
   - R3: `from_seq` equals the seq of the previous review.closed (read from the events
-    table), to_seq strictly greater, ranges contiguous: next from_seq == previous to_seq,
+    table), to_seq strictly greater, ranges half-open (from_seq, to_seq] and contiguous:
+    next from_seq == previous to_seq + 1 (the marker sits right after the previous tip),
     no gap and no overlap. `counts` summed equals `events`.
   - R4: full dump = every row, every column of agenda, tasks, executions and memory,
     ordered by id. Only new event is review.closed (no outbox exists yet, so no
