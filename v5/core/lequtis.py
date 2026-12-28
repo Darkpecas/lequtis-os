@@ -1938,6 +1938,105 @@ def _restore(src: Path, dest: Path) -> dict:
         raise
 
 
+# ---- system 7: nightly review ------------------------------------------------
+def _utc_date() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%d")
+
+
+def _review_counts(rows, from_seq: int, to_seq: int) -> dict:
+    """Event type -> count over the half-open range (from_seq, to_seq]."""
+    counts: dict = {}
+    for r in rows:
+        if from_seq < r["seq"] <= to_seq:
+            counts[r["event_type"]] = counts.get(r["event_type"], 0) + 1
+    return dict(sorted(counts.items()))
+
+
+def _review_items(db: sqlite3.Connection, rows, ts: str) -> list:
+    """Open items, ids and kinds only (DESIGN 5.4a): never memory content, never a task
+    payload or goal argument."""
+    items = []
+    for r in db.execute("SELECT id, status FROM agenda ORDER BY id").fetchall():
+        if r["status"] == "awaiting_approval":
+            items.append({"kind": "awaiting_approval", "agenda_id": r["id"]})
+        elif r["status"] == "parked":
+            items.append({"kind": "parked", "agenda_id": r["id"]})
+    recorded = _recorded_approvals(db)
+    consumed = set(_consumed_approval_ids(db))
+    for r in db.execute("SELECT payload FROM events WHERE event_type='approval.consumed' ORDER BY seq").fetchall():
+        p = json.loads(r["payload"])
+        if p.get("approval_id"):
+            consumed.add(p["approval_id"])
+    for aid, p in sorted(recorded.items()):
+        if aid in consumed or p.get("consumed_execution_id"):
+            continue
+        if str(p.get("expires", "")) and p["expires"] <= ts:
+            items.append({"kind": "approval_expired_unconsumed", "approval_id": aid,
+                          "agenda_id": p.get("agenda_id")})
+    anchor = _read_anchor()
+    if anchor is not None and _anchor_relation(rows, anchor) == "anchor_behind":
+        items.append({"kind": "anchor_lag", "anchor_events": anchor.get("events"), "events": len(rows)})
+    return items
+
+
+def _review_report_path(reviews: Path, day: str) -> Path:
+    """reviews/<date>.json, then -2.json, -3.json ... The first name that does not exist."""
+    first = reviews / ("%s.json" % day)
+    if not first.exists() and not first.is_symlink():
+        return first
+    n = 2
+    while n < 1000:
+        cand = reviews / ("%s-%d.json" % (day, n))
+        if not cand.exists() and not cand.is_symlink():
+            return cand
+        n += 1
+    raise RuntimeError("review report names exhausted")
+
+
+def review() -> dict:
+    """System 7: read-only review. Counts the events after the last review.closed up to the
+    tip, lists open items (ids and kinds only), writes a 0600 O_EXCL JSON report under
+    reviews/ in the state dir, then appends review.closed {from_seq, to_seq, events,
+    report_sha256}. Never changes agenda, tasks, executions or memory."""
+    try:
+        return _review()
+    except Exception as e:  # never a traceback on the CLI
+        return {"ok": False, "reason": "error", "error": type(e).__name__}
+
+
+def _review() -> dict:
+    init()
+    with connect() as db:
+        rows = db.execute("SELECT * FROM events ORDER BY seq").fetchall()
+    ts = now()
+    tip = rows[-1]["seq"] if rows else 0
+    closed = [r["seq"] for r in rows if r["event_type"] == "review.closed"]
+    from_seq = closed[-1] if closed else 0
+    counts = _review_counts(rows, from_seq, tip)
+    with connect() as db:
+        items = _review_items(db, rows, ts)
+    report = {"schema": SCHEMA_REVISION, "generated": ts, "from_seq": from_seq, "to_seq": tip,
+              "events": tip - from_seq, "counts": counts, "items": items}
+    data = (json.dumps(report, indent=2, sort_keys=True) + "\n").encode()
+    reviews = state_dir() / "reviews"
+    reviews.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(reviews, 0o700)
+    except OSError:
+        pass
+    path = _review_report_path(reviews, _utc_date())
+    _write_new_file(path, data)
+    _fsync_dir(reviews)
+    report_sha = hashlib.sha256(data).hexdigest()
+    payload = {"from_seq": from_seq, "to_seq": tip, "events": tip - from_seq, "report_sha256": report_sha}
+    seq = event("review.closed", payload)
+    out = dict(report)
+    out["report"] = str(path)
+    out["report_sha256"] = report_sha
+    out["review_closed_seq"] = seq
+    return out
+
+
 def main(argv: list[str]) -> int:
     cmd = argv[1] if len(argv) > 1 else "status"
     if cmd == "init":
@@ -2000,6 +2099,10 @@ def main(argv: list[str]) -> int:
         r = backup(args[args.index("--to") + 1])
         print(json.dumps(r, indent=2))
         return 0 if r.get("ok") else 1
+    elif cmd == "review":
+        r = review()
+        print(json.dumps(r, indent=2))
+        return 0 if "error" not in r or "from_seq" in r else 1
     elif cmd == "restore":
         args = argv[2:]
         if "--from" not in args or "--to" not in args:
@@ -2015,7 +2118,7 @@ def main(argv: list[str]) -> int:
     else:
         print("usage: lequtis.py init | goal <title> | run-once | status | verify | reanchor [--operator --reason <text>] | recover"
               " | reopen <agenda_id> --operator --reason <text> | anchor-signing off --operator --reason <text>"
-              " | backup --to <dir> | restore --from <dir> --to <newdir>"
+              " | backup --to <dir> | restore --from <dir> --to <newdir> | review"
               "   (approvals are recorded only by core/operator_tool.py approve <agenda_id> --reason <text>)", file=sys.stderr)
         return 2
     return 0

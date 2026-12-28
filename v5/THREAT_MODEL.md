@@ -53,3 +53,13 @@ not signed: without a signing key an adversary who rewrites database, anchor and
 can forge a backup, so the real defence is the system 5 signed anchor with its key held outside the
 state dir and off the backup medium. Neither command appends an event to the live chain. See
 docs/system8a_notes.md.
+
+System 7 (nightly review): `review` is read-only over the state tables. It reads `events` and
+metadata only and its report carries event counts, event types and ids, never memory content,
+task payloads or goal arguments (DESIGN §5.4a); only `recall` may read memory content. The
+report is written 0600 O_EXCL and its sha256 is recorded in the chained `review.closed` event,
+so a report edited afterwards no longer matches the chain. A review is not a tamper detector on
+its own: it reports what the chain and the tables say at review time, and a principal who can
+rewrite the whole state directory can rewrite both (see the first paragraph). A lagging anchor
+is listed as an `anchor_lag` item before the review appends its own event and syncs the anchor
+to the new tip.

@@ -1,4 +1,4 @@
-# LeQutis v5.7 — skeleton with senses, actions, an approval gate, gate trust and memory lifecycle
+# LeQutis v5.7 — skeleton with senses, actions, an approval gate, gate trust, memory lifecycle and nightly review
 
 Built like a human: skeleton first, then systems added one at a time.
 This is the skeleton only. Each later system plugs into it without changing the spine.
@@ -105,15 +105,25 @@ the only actions that read memory content. Details and recorded limits: docs/sys
 - `python3 core/lequtis.py anchor-signing off --operator --reason 'why'` is the recorded operator decision that turns signing off (appends `anchor.signing`). While `LEQUTIS_ANCHOR_KEY_FILE` is set it is refused with `key_present`: unset the key (and take it out of service) first, run the command keyless, then verify shows `anchor_authenticated` false.
 - `python3 core/lequtis.py reopen <agenda_id> --operator --reason 'why'` moves a parked goal back to open and appends `goal.reopened`; a reopened amber/red goal needs a fresh approval. Attempts are counted from chained events; a lowered count without a chained reopen fails `verify` (`attempts_without_reopen`), and a `goal.reopened` not written by the operator path fails `reopen_not_operator`.
 - `tools/pr_gate.py <pr.json>` is a checklist helper, not a lock: exit 0 only for an allowed reviewer (Oracle, Chief of Staff, Alan) at the head sha with green required checks and unmerged; otherwise exit 1 with a reason. See docs/system5_notes.md.
+## Nightly review (system 7, no schema change)
+`python3 core/lequtis.py review` reads the `events` table, counts event types over the range
+after the last `review.closed` up to the tip, lists open items as kinds and ids only
+(`awaiting_approval`, `parked`, `anchor_lag`, `approval_expired_unconsumed`), writes a 0600
+O_EXCL JSON report to `reviews/<utc-date>.json` in the state dir (a second same-day run writes
+`-2.json`, then `-3.json`), then appends `review.closed` {from_seq, to_seq, events,
+report_sha256}. The report never carries memory content, task payloads or goal arguments
+(DESIGN §5.4a). A review changes no row in `agenda`, `tasks`, `executions` or `memory`.
+Scheduling the nightly run is host setup, not kernel code. See docs/system7_notes.md.
 ## Run it
 
-    python3 -m unittest discover -s tests -v          # 128 tests, from the repository root
+    python3 -m unittest discover -s tests -v          # 156 tests, from the repository root
     export LEQUTIS_STATE="$HOME/lequtis-demo"
     python3 core/lequtis.py init
     python3 core/lequtis.py goal "remember: the sky is blue"
     python3 core/lequtis.py run-once                  # exit 0 on succeeded/idle, 1 on failed
     python3 core/lequtis.py status
     python3 core/lequtis.py verify
+    python3 core/lequtis.py review                    # nightly review: report + review.closed
     python3 core/lequtis.py reanchor --operator --reason 'why'   # heal anchor lag; operator decision recorded
     python3 core/lequtis.py recover                  # close runs whose worker died
 
@@ -147,7 +157,7 @@ the 5.7 schema.
 | Gate trust fixes | fail-closed PR gate, reviewer-author check, anchor MAC, operator reopen | built (system 5, on v5.6; see docs/system5_notes.md) |
 | Recovery | single-transaction state+events, anchor lag vs tamper, operator-gated re-anchor, pid-start liveness, attempt cap over crashes/rejections/errors (v5.4.2) | built |
 | Backup / restore | `backup --to <dir>`, `restore --from <dir> --to <newdir>`; SQLite online backup API, anchor copied byte for byte, manifest with hashes, copy verified against its own anchor before success; neither appends an event; see docs/system8a_notes.md (DESIGN §5.3, §5.3a) | built (system 8a, awaiting Q review) |
-| Review | nightly self-review over `events` | not built |
+| Review | `review`: counts events over the range after the last `review.closed`, lists open items (ids and kinds only), writes `reviews/<utc-date>.json` 0600 O_EXCL, appends `review.closed`; no schema change; see docs/system7_notes.md (DESIGN §5.4, §5.4a) | built (system 7, awaiting Q review) |
 
 v5.6 adds the approval gate and the additive schema migration; see docs/system4_notes.md. v5.4 also checks worker pid start time against pid reuse. v5.4.2 counts every failed attempt (crashed, rejected, unsupported, error) and parks a goal after 3, and `init` refuses to relabel a mismatched schema revision. v5.5 adds the action registry, two new actions and one read-only sense; each criterion is deterministic and computed by the separate verifier.
 
