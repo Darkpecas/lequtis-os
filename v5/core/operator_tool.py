@@ -47,11 +47,17 @@ TS_FMT = "%Y-%m-%dT%H:%M:%S.%fZ"
 def _ensure_store() -> Path:
     """Create the approvals store (mode 0600) on first use. Only this tool does this."""
     p = lequtis.approvals_path()
+    if p.is_symlink():
+        raise SystemExit("approval refused: the store path is a symlink")
     p.parent.mkdir(parents=True, exist_ok=True)
+    if p.parent.is_symlink() or (p.parent.stat().st_mode & 0o002):
+        raise SystemExit("approval refused: the store's parent directory is world-writable")
     fresh = not p.exists()
     if fresh:
         fd = os.open(str(p), os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
         os.close(fd)
+    elif p.is_symlink():
+        raise SystemExit("approval refused: the store path is a symlink")
     conn = sqlite3.connect(str(p), isolation_level=None, timeout=30)
     try:
         conn.executescript(APPROVALS_DDL)

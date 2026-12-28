@@ -344,6 +344,72 @@ Tests (red first):
   again; reopen refused without the operator flag or reason; a `goal.reopened` event appended
   without the operator path is refused (`operator_decision_required` / `reopen_not_operator`).
 
+### System 5 acceptance tests G1–G12 (FROZEN before the system 5 build)
+
+Frozen by Q on 28 Dec 2026 at 17:15 UTC, before any system 5 implementation commit exists. The
+sha256 of this section is posted to the group and recorded in the build note; any later edit is
+a logged FINDING, not a silent amendment. Red first: the test file must fail or error on 965663f
+before the implementation commit. Test file: `tests/test_system5_frozen.py`.
+
+- G1 Kernel cannot write (rule: kernel strictly read-only on the store). Source-level: the
+  `run_once` path opens `approvals.db` only through a `mode=ro` URI and no kernel function issues
+  INSERT/UPDATE/DELETE/ATTACH against the approvals store. Behavioural: with `approvals.db`
+  absent, an Amber goal goes `awaiting_approval` and stays there; `run_once` returns
+  `awaiting_approval`, not an exception. With the store 0444 (uid != 0 asserted first) a valid
+  approval still claims and succeeds (B9 stays green).
+- G2 Store permissions. After the operator's first `approve`, the approvals file mode is 0600 and
+  its parent directory is not world-writable; a store path that is a symlink is refused.
+- G3 Anchor MAC, signing on. With `LEQUTIS_ANCHOR_KEY_FILE` set to a key file outside the state
+  dir: the anchor carries a `mac` field; `verify` is ok and reports `anchor_authenticated: true`.
+  Flip one hex digit of the anchor `tip` → `anchor_mac_mismatch`; flip one hex digit of the `mac`
+  → `anchor_mac_mismatch`; delete the `mac` field with the key file still set →
+  `anchor_unauthenticated`; remove the key file env var on a state dir recorded as signing
+  (`anchor_signing = on`) → `anchor_unauthenticated`. A key file path inside the state dir is
+  refused (non-zero exit or explicit refusal, no anchor written).
+- G4 Signing off is an operator decision. `anchor-signing off --operator --reason <text>` appends
+  one `anchor.signing` event and afterwards `verify` succeeds with `anchor_authenticated: false`;
+  without `--operator` and a non-blank reason it is refused (`operator_decision_required`).
+- G5 No silent downgrade. With signing on, a state dir whose anchor has no `mac` cannot be made to
+  pass by running `reanchor`; `reanchor` refuses (`anchor_unauthenticated` / `anchor_mac_mismatch`).
+- G6 PR gate refusals (`tools/pr_gate.py <pr.json>`, exit 1 with a reason, no traceback): unlisted
+  reviewer; a reviewer who is Q (authors commits, not a reviewer); review of an older commit
+  (`stale_review`); red or missing check; merged PR; missing field; malformed JSON.
+- G7 PR gate pass. A well-formed payload with an allowed reviewer (Oracle, Chief of Staff or
+  Alan) at head sha, all required checks green, unmerged, exits 0. `--help` and the docstring say
+  plainly it is a checklist helper, not a lock.
+- G8 Operator reopen (G7 above): `reopen <agenda_id> --operator --reason <text>` moves a `parked`
+  goal to `open` and appends `goal.reopened` {agenda_id, previous_status, operator_reason, ts};
+  refused for any other status (`not_parked`); refused without `--operator` and reason
+  (`operator_decision_required`). After reopen the goal runs again; a reopened Amber/Red goal
+  still needs a fresh approval. A `goal.reopened` event appended without the operator path is
+  refused by `verify` (`reopen_not_operator`). No prior attempt is erased: attempts stay in the
+  events, and a lowered attempt count is accepted only after a chained `goal.reopened`
+  (`attempts_without_reopen` otherwise).
+- G9 Migration. A real v5.6 state dir (965663f: two green goals run, one amber awaiting) opened
+  by system 5 code migrates additively, `verify` ok, no event lost, anchor consistent.
+- G10 Suite green from a fresh clone; every new event type chained and `verify` ok.
+- G11 Negative first. The test file fails or errors on 965663f before the implementation commit;
+  the implementation commit turns the full suite green.
+- G12 Clean bundle (TBQ checklist item 9): no absolute machine paths, keys, tokens, passwords or
+  personal data in the delivered tree; `tests/` and `docs/` included.
+
+### 5.1a System 5 ruling on G9 (Q, 28 Dec 17:40 UTC) — note only; frozen G1–G12 unchanged
+- System 5 bumps no schema revision. `SCHEMA_REVISION` stays `lequtis-os-kernel-5.6`; the pinned
+  assertion in the frozen `tests/test_system4.py` is not edited. Reopen's attempt count and the
+  anchor-signing state are carried without a main-DB schema change (attempts reconstructed from
+  chained `execution.failed` / `goal.reopened` events; anchor state in the existing identity table).
+- G9 therefore reads: a real v5.6 state dir (965663f) opened by system 5 code is accepted as-is,
+  `verify` ok, every event intact, anchor consistent, and no `schema.migrated` event is appended.
+- One-way import rule (Oracle, 17:57 UTC): `core/lequtis.py` must not import `operator_tool` or
+  spawn it (no subprocess call to it); `operator_tool` imports the kernel, never the reverse. G1's
+  AST check only sees `sqlite3.connect` inside the kernel, so the fresh verifier greps for this
+  rule and records it as part of G1 acceptance.
+- `tools/pr_gate.py` JSON shape (Kimi's proposal, accepted): `{"reviewer", "review_commit",
+  "head_sha", "merged", "required_checks": [...], "checks": {name: conclusion}}`. Exit 0 with
+  `{"ok": true}` only if reviewer is Oracle, Chief of Staff or Alan, `review_commit == head_sha`,
+  every required check is `success`, and `merged` is false; otherwise exit 1 with
+  `{"ok": false, "reason": ...}`, reason `stale_review` on a commit mismatch.
+
 ### 5.2 System 6 — memory (M1–M6)
 
 Memory rows gain a lifecycle. `memory` gains `status TEXT NOT NULL DEFAULT 'active'`
@@ -385,9 +451,85 @@ Tests (red first):
 - M5 Lifecycle guard: a superseded or forgotten row cannot be superseded again or returned by
   recall; a direct SQL edit of one row's status is caught because the verifier reconstructs
   expected status from the `memory.*` events and rejects any disagreement (`memory_status_mismatch`).
-- M6 Suite green; schema change bumps `SCHEMA_REVISION` to `lequtis-os-kernel-5.6` with a real
-  migration (add columns, record `schema.migrated` kind `additive`) that still verifies the chain
-  against the existing anchor first, as in v5.5.2.
+- M6 Suite green; schema change bumps `SCHEMA_REVISION` to `lequtis-os-kernel-5.7` (5.6 is taken
+  by system 4) with a real migration (add columns, record `schema.migrated` kind `additive`) that
+  still verifies the chain against the existing anchor first, as in v5.5.2.
+
+### System 6 acceptance tests M1–M14 (FROZEN before the system 6 build)
+
+Frozen by Q on 28 Dec 2026 at 17:20 UTC, before any system 6 implementation commit exists. The
+sha256 of this section is posted to the group and recorded in the build note; any later edit is a
+logged FINDING. Red first: `tests/test_system6_frozen.py` must fail or error on the system 5 tip
+before the implementation commit. Schema: `SCHEMA_REVISION` becomes `lequtis-os-kernel-5.7` (5.6
+is already taken by system 4); migration 5.6 → 5.7 is additive and verifies the chain against the
+existing anchor first, as v5.5.2 did.
+
+- M1 Kinds and log. `log: met Alan at noon` stores kind `episodic`, verifies (`memory_equals`
+  over kind episodic) and `recall:` finds it; a second identical `log:` appends a second row (no
+  dedup); `log` is in `ACTIONS` and declares its risk in `ACTION_RISK` (green under the recorded
+  option-b ruling, same three conditions).
+- M2 Supersede. Two accepted `note todo: <a>` then `note todo: <b>` leave one active row (b), the
+  first `status='superseded'`, `superseded_by` = the new row's id, exactly one
+  `memory.superseded` event; `recall: <a>` fails closed (`memory_absent`); `recall: <b>`
+  succeeds.
+- M3 Remember idempotent. The same `remember:` accepted twice leaves one active row and appends
+  one `memory.unchanged` event on the second run; the goal still completes.
+- M4 Forget is Red. `forget: <exact text>` is registered with risk red: with no approval it goes
+  `awaiting_approval`, memory unchanged, no `memory.forgotten`; with a test-injected distinct
+  approver (recorded approval) the row is `status='forgotten'`, its content is blanked (empty
+  string, `content_sha256` kept), `memory.forgotten` appended, `recall` of that text fails
+  closed, `verify` ok.
+- M5 Lifecycle guard. A superseded or forgotten row cannot be superseded again and is never
+  returned by recall; a direct SQL edit of one row's status (or superseded_by) is caught because
+  `verify` reconstructs each row's expected status and superseded_by from the `memory.*` events
+  and fails `memory_status_mismatch` on any disagreement.
+- M6 Migration. A real v5.6 state dir (system 4/5 tip with rows in memory) opened by system 6
+  code migrates additively to 5.7: existing rows get `status='active'` and a matching
+  `content_sha256`, `verify` ok, no event lost, no data altered.
+- M7 Recall active only. `memory_present` requires an active row; a forgotten row with the same
+  hash is not found.
+- M8 Content hash. Every accepted memory row carries `content_sha256 = sha256(content)`; a row
+  whose stored hash disagrees with its content (direct SQL edit) fails `verify`
+  (`memory_hash_mismatch` or `memory_status_mismatch`).
+- M9 No second reader. Source-level: the only kernel actions that read `memory` content are
+  `recall` and `forget`'s own match; any other action reading memory is at least amber (test the
+  registry/risk table, not prose).
+- M10 Secrecy hygiene on forget: the forgotten row's content is not present in the `events`
+  payloads of `memory.forgotten` (the event carries the id and hash, not the text).
+- M11 Suite green from a fresh clone; every new event type chained and `verify` ok; existing
+  tests stay green.
+- M12 Red first: the frozen file fails or errors on the system 5 tip before the implementation
+  commit.
+- M13 Clean bundle: no machine paths, keys, tokens, passwords or personal data in the tree.
+- M14 No new external action: `forget:` and `log:` are local actions; external verbs remain
+  refused before any act as in system 3.
+
+### 5.2a System 6 design rulings (Q, 28 Dec 17:22 UTC) — notes only; frozen M1–M14 unchanged
+- Forget scope: `forget: <exact text>` matches **every** active row whose `content_sha256` equals
+  sha256 of the given text, and forgets all of them, appending one `memory.forgotten` per row
+  (Oracle point 2). If none match, the goal fails closed `memory_absent` and nothing is appended.
+- Supersede only on acceptance: the old note is marked superseded in the same transaction as the
+  accepted insert of the new one. If the new note is not accepted, the old row stays active
+  (Oracle point 3).
+- M8 applies to **active** rows: `content_sha256 = sha256(content)`. A forgotten row keeps the hash
+  of its original content with content blanked; `verify` checks that kept hash against the hash
+  recorded in its `memory.created` event, not against the empty string. A superseded row keeps its
+  content and hash.
+- Recorded limit of forget (Oracle point 1, CoS point 2): `forget:` blanks the memory row and the
+  `memory.forgotten` event carries only id and hash, but the immutable chain is not rewritten. The
+  same text can remain in `agenda.title`, the `goal.created` payload, `tasks`, and any other event
+  that quoted it. `forget:` is logical erasure of the memory row, not redaction of history; docs
+  must say so.
+- M5 reconstruction also covers `memory.unchanged` (no status change) and the migration backfill:
+  rows that predate 5.7 and have no `memory.created` event are treated as backfilled active rows
+  whose `content_sha256` is taken from their stored content at migration.
+- M6: a pre-5.7 row that has a `state.updated` but no `memory.created` event is accepted as
+  backfilled active; `verify` does not fail it for the missing event.
+- Migration trust boundary (Oracle, 17:23 UTC): accepting pre-5.7 rows with no `memory.created`
+  event as backfilled means `verify` cannot tell a backfilled row from one hand-inserted into the
+  old database before migration. That is accepted for carrying old memory forward, and
+  `docs/system6_notes.md` must state it as the migration's trust boundary (same class as the anchor
+  stored beside the database).
 
 ### 5.3 System 8a — backup, restore, signed anchor (S1–S5)
 
@@ -411,6 +553,54 @@ Tests (red first):
 - S4 Manifest: db_sha256 and anchor_sha256 match the copied files; a manifest mismatch refuses restore.
 - S5 Suite green.
 
+### System 8a acceptance tests S1–S5 (FROZEN before the system 8a build)
+Frozen by Q on 28 Dec 2026 at 17:55 UTC, before any system 8a implementation commit exists. The
+sha256 of this section is posted to the group; any later edit is a logged FINDING. Red first: the
+test file must fail or error on the system 5 tip before the implementation commit. Test file:
+`tests/test_system8a_frozen.py`.
+Interface fixed here: both commands live on `core/lequtis.py` (the kernel CLI). `backup --to <dir>`
+and `restore --from <dir> --to <newdir>` each print one JSON object on stdout, exit 0 on success
+(`{"ok": true, ...}`) and exit 1 on refusal (`{"ok": false, "reason": "<token>", ...}`), never a
+traceback. `LEQUTIS_STATE` names the live state dir for `backup`; `restore` writes `--to` as a new
+state dir and does not read or write the live one. Backup dir files: `lequtis.db`, `anchor.json`,
+`manifest.json`. Neither command appends any event to the live chain.
+- S1 Refusals. `backup --to <state dir>` and `backup --to <state dir>/sub` are refused with reason
+  `dest_inside_state` and leave no file behind in the state dir. `backup --to <existing dir with a
+  file in it>` is refused with `dest_not_empty` and the existing file is untouched. `restore --to
+  <non-empty dir>` is refused with `dest_not_empty` and nothing in it is changed.
+- S2 Round trip. State with two green goals run to success and one amber goal awaiting approval:
+  `backup --to <fresh dir>` exits 0 and the live state's event count is unchanged by it; delete the
+  original state dir completely; `restore --from <backup> --to <newdir>` exits 0; with
+  `LEQUTIS_STATE=<newdir>`, `verify` is ok, the events count and agenda row count equal the backup's,
+  and a new green goal then runs and `verify` is still ok. Signed variant: with
+  `LEQUTIS_ANCHOR_KEY_FILE` set to the key outside the state dir, the backup copies `anchor.json`
+  including its `mac`; restoring with the same key env gives `verify` ok and
+  `anchor_authenticated: true`; restoring without the key gives `anchor_unauthenticated`.
+- S3 Tampered backup. (a) Change one event payload in the backup `lequtis.db` directly →
+  `restore` exits 1, `ok` false, reason in {`manifest_mismatch`, `hash_mismatch`,
+  `anchor_mismatch`, `anchor_not_a_prefix`}. (b) Do the same edit and also rewrite
+  `manifest.json` `db_sha256` to the tampered file's sha256 → `restore` still exits 1 with reason
+  in {`hash_mismatch`, `anchor_mismatch`, `anchor_not_a_prefix`, `anchor_mac_mismatch`}: the
+  manifest alone is not enough to bless a rewritten chain. (c) Delete one event row from the
+  backup db and update `db_sha256` → `restore` exits 1, reason in {`hash_mismatch`,
+  `anchor_mismatch`, `anchor_not_a_prefix`}.
+- S4 Manifest. After a good backup `manifest.json` has `events`, `tip`, `anchor_sha256`,
+  `db_sha256`, `created`; `db_sha256` equals sha256 of the backup `lequtis.db` file bytes and
+  `anchor_sha256` equals sha256 of the backup `anchor.json` bytes; `events` and `tip` equal
+  `verify`'s on the live state. Editing `manifest.json` `db_sha256`, `anchor_sha256`, `events` or
+  `tip` (one at a time, each to a well-formed wrong value) → `restore` exits 1 with
+  `manifest_mismatch`. A missing `manifest.json` → exit 1, reason `manifest_mismatch`.
+- S5 Suite green and clean: full suite green from a fresh clone of the delivered tree, and no
+  machine path or secret in the delivered files (same scan as G12).
+
+### 5.3a System 8a design notes (Q, 28 Dec 18:07 UTC, on Oracle's review) — frozen S1–S5 unchanged
+- Without a signing key the manifest and anchor sit beside the database: an adversary who rewrites
+  the db, anchor and manifest together passes S3(b) only if the anchor is naive. The real defence
+  is the signed anchor with the key held outside the state dir (system 5). `docs/system8a_notes.md`
+  must say so.
+- The backup db is the single self-contained file written by SQLite's online backup API; no `-wal`
+  or `-shm` file is copied, and `db_sha256` is the sha256 of that file's bytes.
+
 ### 5.4 System 7 — nightly review (R1–R4)
 
 `review` is read-only over `agenda`, `tasks`, `executions`, `memory` and `events`. It reads events
@@ -428,6 +618,48 @@ Tests (red first):
 - R3 Incremental and non-overlapping: a second review covers only events after the first
   `review.closed`; no event is counted twice or skipped; report_sha256 matches the file.
 - R4 Read-only: review changes no agenda, task, execution or memory row.
+
+### System 7 acceptance tests R1–R5 (FROZEN before the system 7 build)
+Frozen by Q on 28 Dec 2026 at 17:57 UTC, before any system 7 implementation commit exists. The
+sha256 of this section is posted to the group; any later edit is a logged FINDING. Red first: the
+test file must fail or error on the system 8a tip before the implementation commit. Test file:
+`tests/test_system7_frozen.py`.
+Interface fixed here: `review` runs as `core/lequtis.py review` (kernel CLI), prints one JSON object
+on stdout and exits 0 on success. Report files are `reviews/<utc-date>.json` inside the state dir
+(UTC date YYYY-MM-DD), mode 0600, created with O_EXCL; a second review on the same UTC date writes
+`reviews/<utc-date>-2.json`, then `-3.json`, and so on. The report is a JSON object with at least
+`from_seq`, `to_seq`, `events`, `counts` (event type → count for the covered range) and `items`
+(a list of open items, each with a `kind`). `items` kinds: `awaiting_approval`, `parked`,
+`anchor_lag`, `approval_expired_unconsumed`. `review.closed` payload: {from_seq, to_seq, events,
+report_sha256}. `from_seq` is the seq of the last `review.closed` event, or 0 when none exists;
+`to_seq` is the tip seq at the moment of the review; `events` is to_seq − from_seq.
+- R1 Empty history: on a fresh state dir `review` exits 0; a report file exists at
+  `reviews/<utc-date>.json` with mode 0600; `events` is the number of events before the review
+  (≥ 0), `counts` matches the events in range, `items` is empty; exactly one `review.closed` event
+  is appended with report_sha256 equal to sha256 of the report file bytes; `verify` is ok.
+- R2 Mixed history: after one green goal run to success, one goal rejected until parked (forced
+  reject), and one amber goal awaiting approval: the report's `items` lists exactly one
+  `parked` item for the parked goal and one `awaiting_approval` item for the amber goal (each
+  carrying `agenda_id`), and `counts` equals the actual count per event type in the range. A
+  second review on the same day writes `reviews/<utc-date>-2.json` (not overwriting the first
+  report, whose bytes are unchanged) and the two `review.closed` events have distinct
+  report_sha256 values.
+- R3 Incremental and non-overlapping: with reviews taken at three points (after goal A, after goal
+  B, after goal C), each review's `from_seq` equals the previous `review.closed` seq and its `to_seq`
+  is strictly greater; the union of the three covered ranges is contiguous with no event counted
+  twice and none skipped; for each review, report_sha256 equals sha256 of the report file bytes,
+  and the report's `counts` summed equals its `events`.
+- R4 Read-only on state tables: a review changes no row in `agenda`, `tasks`, `executions` or
+  `memory` — every row's full column set is identical before and after (dumped and compared), and
+  the only new event is `review.closed` (plus any `outbox.gap` where the outbox rules say one is
+  due). `verify` is ok after the review.
+- R5 Suite green and clean: full suite green from a fresh clone of the delivered tree, and no
+  machine path or secret in the delivered files (same scan as G12).
+
+### 5.4a System 7 design notes (Q, 28 Dec 18:07 UTC, on Oracle's review) — frozen R1–R5 unchanged
+- The review report carries counts, event types and ids only: never memory content, never task
+  payloads or goal arguments. Only `recall` may read memory content (M9); the review reads the
+  `events` table's type and ids, `agenda.status`, `executions.status` and similar metadata.
 
 ### 5.5 System 8b — outbox (O1–O5)
 
@@ -454,6 +686,80 @@ Tests (red first):
 - O4 An outbox row without a consumed approval cannot be delivered (`no_approval`).
 - O5 A receipt the fake provider's signed record does not confirm is rejected by the verifier
   (`receipt_unconfirmed`); a receipt only the outbox itself stored is not evidence.
+
+### 5.5a System 8b design ruling: the delivery crash window (Q, 28 Dec 18:07 UTC, on Oracle's review)
+Recorded before the system 8b build; O1–O6 stay as frozen and O7 below is added.
+- At-most-once needs a durable attempt marker. `deliver` first records `state='attempt_recorded'`
+  (and `attempts = attempts + 1`) in a committed transaction, then calls the adapter, then in one
+  transaction stores the receipt and appends `outbox.delivered`. If the process dies after the
+  provider accepted but before the receipt commits, the row is left `attempt_recorded`.
+- A second `deliver` of an `attempt_recorded` row consults the provider ledger (Oracle refinement,
+  18:10 UTC): ledger shows the idempotency_key → reconcile from the ledger (store that receipt,
+  append `outbox.delivered`, `reconciled: true`) without calling the adapter again; ledger answers
+  clearly that there is no entry → nothing was sent, so resend once with the same idempotency_key;
+  ledger missing, unreadable or its signature invalid → refuse `delivery_in_doubt`, retry later.
+  Adapters must also be idempotent on `idempotency_key` (a provider requirement recorded in the
+  docs; the fake provider in tests deduplicates on it).
+- O7 (frozen here): with a fake adapter that appends to its ledger and then raises (simulating a
+  crash after the provider accepted), `deliver` returns ok false (`adapter_failed` or similar), the
+  row is `attempt_recorded`, and a second `deliver` does not call the adapter again: it reconciles
+  from the ledger (ok true, receipt recorded, one `outbox.delivered`, ledger shows one call).
+  With an adapter that raises before the ledger records anything, a second `deliver` resends once
+  with the same key and succeeds (ledger shows one call, `attempts` 2). With the ledger path or key
+  unreadable, a second `deliver` returns ok false `delivery_in_doubt` and calls nothing. `verify` is
+  ok after reconciliation or a successful resend.
+### System 8b acceptance tests O1–O6 (FROZEN before the system 8b build)
+Frozen by Q on 28 Dec 2026 at 17:59 UTC, before any system 8b implementation commit exists. The
+sha256 of this section is posted to the group; any later edit is a logged FINDING. Red first: the
+test file must fail or error on the system 7 tip before the implementation commit. Test file:
+`tests/test_system8b_frozen.py`.
+Interface fixed here:
+- External action: an `ACTIONS[name]` entry carrying `"external": True`. An external action is at
+  least amber; the shipped registry has none.
+- Fake provider (test only, never in the delivered tree's runtime path): adapter callable
+  registered as `lequtis.OUTBOX_ADAPTERS[name]`. The provider keeps its own signed ledger at the
+  path in env `LEQUTIS_PROVIDER_LEDGER`, outside the state dir, keyed by the key file in
+  `LEQUTIS_PROVIDER_KEY_FILE` (also outside the state dir). Each call the adapter receives appends
+  one ledger entry {idempotency_key, payload_sha256, receipt_id, ts} with an HMAC-SHA256 `sig`
+  under the provider key, and returns {receipt_id, idempotency_key, ts}. The adapter keeps its own
+  call count in the ledger; the outbox cannot write the ledger.
+- Outbox row columns as in §5.5. `idempotency_key` is the execution's correlation id. `payload` is
+  the sealed args JSON. At claim of an approved external goal, `run_once` writes the row `pending`
+  in the same transaction as `approval.consumed`; `run_once` never calls an adapter.
+- Deliver: `operator_tool.deliver(outbox_id)` returns a dict {ok, reason?}. Refusals: unknown id →
+  `unknown_outbox_row`; state delivered → `already_delivered`; no execution with a consumed,
+  chained approval for the row's agenda_id and goal_sha256 → `no_approval`; no adapter registered
+  for the action → `no_adapter`. On success it calls the adapter once, stores the receipt and
+  appends `outbox.delivered` {outbox_id, agenda_id, idempotency_key, receipt} in one transaction.
+- Gap: a row still `pending` when a later approved external goal is claimed, or when `review.closed`
+  is appended, gets one `outbox.gap` event {outbox_id, agenda_id, idempotency_key} and is never
+  auto-resent. A pending row waiting for the operator is not a gap until then.
+- Verify reads the provider ledger from `LEQUTIS_PROVIDER_LEDGER` / `LEQUTIS_PROVIDER_KEY_FILE`
+  (never from the outbox): every `outbox.delivered` event's receipt must match a validly signed
+  ledger entry with the same receipt_id and idempotency_key, else `receipt_unconfirmed`.
+- O1: an approved external goal (amber, adapter registered, fake provider) run with `run_once`
+  writes exactly one `outbox` row `pending` with the execution's correlation id as
+  idempotency_key, the approval is consumed, the goal is not reported delivered, and the provider
+  ledger shows zero calls.
+- O2: `deliver(row)` returns ok true, records the receipt, appends one `outbox.delivered`, the
+  ledger shows exactly one call; a second `deliver` of the same row returns ok false with
+  `already_delivered` and the ledger still shows one call; `verify` is ok.
+- O3: a pending row (claimed, never delivered) followed by another approved external goal being
+  claimed → the earlier row gets exactly one `outbox.gap`, the ledger shows no call for it, the
+  row stays `pending`, and a review report lists the gap. The same holds when the trigger is
+  `review.closed` instead of a later claim. `verify` before the gap event leaves the chain
+  untouched (same event count, ok).
+- O4: an `outbox` row inserted directly (no consumed approval for its agenda_id) → `deliver`
+  returns ok false with `no_approval`, ledger zero calls, no `outbox.delivered`. A row whose
+  approval.consumed exists in the chain but has no execution carrying that approval_id is also
+  `no_approval`.
+- O5: after a good deliver, editing the stored receipt (or the `outbox.delivered` receipt) to a
+  receipt_id the provider ledger does not confirm → `verify` fails `receipt_unconfirmed`. Removing
+  the ledger or key env on a state with a delivered row → `verify` fails `receipt_unconfirmed`.
+  A receipt that only the outbox stored (row marked delivered by SQL, forged `outbox.delivered`
+  via the kernel's own `_append_event`, nothing in the ledger) → `receipt_unconfirmed`.
+- O6: full suite green from a fresh clone of the delivered tree, and no machine path or secret in
+  the delivered files (same scan as G12).
 
 ## 6. Known gaps (do not paper over)
 

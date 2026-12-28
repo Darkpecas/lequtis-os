@@ -38,6 +38,7 @@ Systems so far:
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
 import os
 import pwd
@@ -214,19 +215,118 @@ CREATE TABLE IF NOT EXISTS events (
 """
 
 
+def anchor_key_path() -> Path | None:
+    """Operator-held anchor key file (system 5). Never read by the worker unless the
+    operator sets LEQUTIS_ANCHOR_KEY_FILE; it must sit outside the state directory."""
+    value = os.environ.get("LEQUTIS_ANCHOR_KEY_FILE")
+    return Path(value) if value else None
+
+
+def _anchor_key() -> bytes | None:
+    """The anchor key bytes, or None when signing is not configured. Refuses (SystemExit)
+    a key path inside the state directory, a missing key file or an empty key."""
+    p = anchor_key_path()
+    if p is None:
+        return None
+    try:
+        p.resolve().relative_to(state_dir().resolve())
+        raise SystemExit("anchor guard: the key file path is inside the state directory; refused")
+    except ValueError:
+        pass
+    if not p.is_file():
+        raise SystemExit(f"anchor guard: key file not found ({p.name}); refused")
+    data = p.read_bytes().strip()
+    if not data:
+        raise SystemExit("anchor guard: key file is empty; refused")
+    return data
+
+
+def _anchor_mac(key: bytes, events, tip) -> str:
+    body = canonical({"events": events, "tip": tip}).encode()
+    return hmac.new(key, body, hashlib.sha256).hexdigest()
+
+
+def _signing_state() -> str | None:
+    """Recorded signing state from the identity table ('on', 'off') or None if never recorded."""
+    if not db_path().exists():
+        return None
+    try:
+        with connect() as db:
+            row = db.execute("SELECT value FROM identity WHERE key='anchor_signing'").fetchone()
+        return row["value"] if row else None
+    except sqlite3.Error:
+        return None
+
+
+def _operator_signing_off(rows) -> bool:
+    """True when the chain holds an anchor.signing event written by the operator path
+    (signing 'off', operator flag true, method operator-cli, non-blank reason)."""
+    for r in rows:
+        if r["event_type"] == "anchor.signing":
+            p = json.loads(r["payload"])
+            if (p.get("signing") == "off" and p.get("operator") is True
+                    and p.get("method") == "operator-cli" and str(p.get("operator_reason") or "").strip()):
+                return True
+    return False
+
+
+def _anchor_auth(anchor: dict, rows=None) -> tuple[str | None, bool]:
+    """(reason, authenticated) for a read anchor. None reason means acceptable.
+    The key is the authority (Q ruling 28 Dec 18:07 UTC, Oracle finding): whenever a key
+    file is configured the anchor must carry a valid mac, whatever the identity row says,
+    so flipping anchor_signing to 'off' in SQLite and stripping the mac is not a bypass.
+    Without a key, a signed anchor or a state dir recorded as signing is
+    anchor_unauthenticated; signing 'off' is honoured only when the chain holds a genuine
+    anchor.signing event from the operator path AND the identity row agrees with the chain.
+    Any disagreement between the row and the chain is anchor_unauthenticated."""
+    if anchor_key_path() is not None:
+        try:
+            k = _anchor_key()
+        except SystemExit:
+            return "anchor_unauthenticated", False
+        mac = anchor.get("mac")
+        if not (isinstance(mac, str) and len(mac) == 64 and all(c in "0123456789abcdef" for c in mac)):
+            return "anchor_unauthenticated", False
+        if not hmac.compare_digest(mac, _anchor_mac(k, anchor.get("events"), anchor.get("tip"))):
+            return "anchor_mac_mismatch", False
+        return None, True
+    state = _signing_state()
+    if "mac" in anchor:
+        return "anchor_unauthenticated", False
+    chain_off = rows is not None and _operator_signing_off(rows)
+    if chain_off:
+        if state != "off":
+            return "anchor_unauthenticated", False  # chain says off, row disagrees
+        return None, False
+    if state in ("on", "off"):
+        return "anchor_unauthenticated", False  # row claims signed or off; chain has no operator off event
+    return None, False
+
+
 def _write_anchor(count: int, tip: str) -> None:
+    doc = {"events": count, "tip": tip}
+    signed = False
+    if anchor_key_path() is not None:
+        # The key is the authority: while it is configured the anchor is always signed,
+        # whatever the identity row says (a DB-only writer must not be able to drop the mac).
+        k = _anchor_key()  # SystemExit when the key path is inside the state dir or missing
+        doc["mac"] = _anchor_mac(k, count, tip)
+        signed = True
     # Per-pid, exclusively created temp file so concurrent writers cannot clobber each other.
     tmp = anchor_path().with_name(f"anchor.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp")
     fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(json.dumps({"events": count, "tip": tip}, sort_keys=True) + "\n")
+            fh.write(json.dumps(doc, sort_keys=True) + "\n")
             fh.flush()
             os.fsync(fh.fileno())
         os.replace(tmp, anchor_path())
     finally:
         if tmp.exists():
             tmp.unlink()
+    if signed:
+        with connect() as db:
+            db.execute("INSERT OR REPLACE INTO identity(key,value) VALUES('anchor_signing','on')")
 
 
 def _read_anchor() -> dict | None:
@@ -458,6 +558,69 @@ def _approval_execution_check(db: sqlite3.Connection) -> tuple[str | None, str |
     return ("approval_replay", row["approval_id"]) if row else (None, None)
 
 
+def _reopen_check(rows) -> tuple[str | None, int | None]:
+    """A goal.reopened event is valid only when the operator path wrote it: operator flag,
+    operator-cli method, a non-blank reason and previous_status parked. A bare event
+    appended to the database by anything else is refused (reopen_not_operator)."""
+    for r in rows:
+        if r["event_type"] == "goal.reopened":
+            p = json.loads(r["payload"])
+            if (p.get("operator") is not True or p.get("method") != "operator-cli"
+                    or not str(p.get("operator_reason") or "").strip() or p.get("previous_status") != "parked"):
+                return "reopen_not_operator", r["seq"]
+    return None, None
+
+
+def _attempts_check(rows) -> tuple[str | None, int | None]:
+    """Attempt counts are reconstructed from the chain: every execution.failed adds one to
+    its goal's count, and only a chained goal.reopened resets it to zero. A recorded count
+    lower than the reconstructed one is refused (attempts_without_reopen): no attempt is
+    ever erased, and a reset never hides history."""
+    exec_to_agenda = {}
+    for r in rows:
+        if r["event_type"] == "goal.claimed":
+            p = json.loads(r["payload"])
+            if p.get("execution_id"):
+                exec_to_agenda[p["execution_id"]] = p.get("agenda_id")
+    counts: dict = {}
+    for r in rows:
+        t = r["event_type"]
+        if t not in ("goal.reopened", "execution.failed", "execution.recovered"):
+            continue
+        p = json.loads(r["payload"])
+        ag = p.get("agenda_id") or exec_to_agenda.get(p.get("execution_id"))
+        if ag is None:
+            continue
+        if t == "goal.reopened":
+            counts[ag] = 0
+            continue
+        expected = counts.get(ag, 0) + 1
+        got = p.get("attempts")
+        if not isinstance(got, int) or got < expected:
+            return "attempts_without_reopen", r["seq"]
+        counts[ag] = got
+    return None, None
+
+
+def _attempts_since_reopen(db: sqlite3.Connection, agenda_id: str) -> int:
+    """Failed attempts (failed or crashed/recovered) of this goal since its last chained
+    goal.reopened (0 if none). Attempts are read from the chain, never from a counter."""
+    n = 0
+    for r in db.execute("SELECT event_type, payload FROM events ORDER BY seq").fetchall():
+        if r["event_type"] == "goal.reopened":
+            if json.loads(r["payload"]).get("agenda_id") == agenda_id:
+                n = 0
+        elif r["event_type"] in ("execution.failed", "execution.recovered"):
+            p = json.loads(r["payload"])
+            ag = p.get("agenda_id")
+            if ag is None and p.get("execution_id"):
+                row = db.execute("SELECT agenda_id FROM executions WHERE id=?", (p["execution_id"],)).fetchone()
+                ag = row["agenda_id"] if row else None
+            if ag == agenda_id:
+                n += 1
+    return n
+
+
 def verify_chain() -> dict:
     if not db_path().exists():
         return {"ok": False, "reason": "no_database", "events": 0}
@@ -472,13 +635,20 @@ def verify_chain() -> dict:
         return {"ok": False, "events": len(rows), "tip": tip, "reason": areason, "approval_id": aid}
     if exec_reason is not None:
         return {"ok": False, "events": len(rows), "tip": tip, "reason": exec_reason, "approval_id": exec_aid}
+    for reason, seq in (_reopen_check(rows), _attempts_check(rows)):
+        if reason is not None:
+            return {"ok": False, "events": len(rows), "tip": tip, "reason": reason, "seq": seq}
     anchor = _read_anchor()
     if anchor is None:
         return {"ok": False, "events": len(rows), "tip": tip, "reason": "anchor_missing"}
+    auth_reason, authenticated = _anchor_auth(anchor, rows)
+    if auth_reason is not None:
+        return {"ok": False, "events": len(rows), "tip": tip, "reason": auth_reason}
     rel = _anchor_relation(rows, anchor)
     if rel == "ok":
-        return {"ok": True, "events": len(rows), "tip": tip}
-    return {"ok": False, "events": len(rows), "tip": tip, "reason": rel, "anchor_events": anchor.get("events")}
+        return {"ok": True, "events": len(rows), "tip": tip, "anchor_authenticated": authenticated}
+    return {"ok": False, "events": len(rows), "tip": tip, "reason": rel, "anchor_events": anchor.get("events"),
+            "anchor_authenticated": authenticated}
 
 
 def reanchor(operator: bool = False, reason: str | None = None) -> dict:
@@ -501,9 +671,15 @@ def reanchor(operator: bool = False, reason: str | None = None) -> dict:
         return {"ok": False, "reason": areason, "approval_id": aid}
     if exec_reason is not None:
         return {"ok": False, "reason": exec_reason, "approval_id": exec_aid}
+    for reason, seq in (_reopen_check(rows), _attempts_check(rows)):
+        if reason is not None:
+            return {"ok": False, "reason": reason, "seq": seq}
     anchor = _read_anchor()
     if anchor is None:
         return {"ok": False, "reason": "anchor_missing_requires_operator"}
+    auth_reason, _authenticated = _anchor_auth(anchor, rows)
+    if auth_reason is not None:
+        return {"ok": False, "reason": auth_reason}
     rel = _anchor_relation(rows, anchor)
     if rel == "anchor_mismatch":
         return {"ok": False, "reason": "anchor_not_a_prefix", "anchor_events": anchor.get("events")}
@@ -521,6 +697,61 @@ def reanchor(operator: bool = False, reason: str | None = None) -> dict:
     _sync_anchor()
     return {"ok": True, "reason": "reanchored", "events": len(rows), "tip": tip, "from_events": anchor.get("events"),
             "operator_reason": reason or ""}
+
+
+def reopen(agenda_id: str, operator: bool = False, reason: str | None = None) -> dict:
+    """Operator reopen (DESIGN.md G8): moves a parked goal back to open and appends one
+    goal.reopened event. No prior attempt is erased: the attempt budget for the new run
+    restarts from zero because the chained goal.reopened resets the reconstructed count.
+    Refused without the operator flag and a non-blank reason, and for any status but parked."""
+    if not operator or not (reason or "").strip():
+        return {"ok": False, "reason": "operator_decision_required"}
+    if not db_path().exists():
+        return {"ok": False, "reason": "no_database"}
+    with connect() as db:
+        db.execute("BEGIN IMMEDIATE")
+        g = db.execute("SELECT * FROM agenda WHERE id=?", (agenda_id,)).fetchone()
+        if g is None:
+            db.execute("ROLLBACK")
+            return {"ok": False, "reason": "no_goal", "agenda_id": agenda_id}
+        if g["status"] != "parked":
+            db.execute("ROLLBACK")
+            return {"ok": False, "reason": "not_parked", "agenda_id": agenda_id, "status": g["status"]}
+        ts = now()
+        db.execute("UPDATE agenda SET status='open', updated=? WHERE id=? AND status='parked'", (ts, agenda_id))
+        _append_event(db, "goal.reopened", {"agenda_id": agenda_id, "previous_status": "parked",
+                                            "operator_reason": reason.strip(), "ts": ts,
+                                            "operator": True, "method": "operator-cli"})
+        db.execute("COMMIT")
+    _sync_anchor()
+    return {"ok": True, "agenda_id": agenda_id, "status": "open", "operator_reason": reason.strip()}
+
+
+def anchor_signing_off(operator: bool = False, reason: str | None = None) -> dict:
+    """Operator decision to turn anchor signing off (DESIGN.md G4). Appends one
+    anchor.signing event and records anchor_signing='off' in the identity table. Without the
+    operator flag and a non-blank reason it is refused (operator_decision_required).
+    While LEQUTIS_ANCHOR_KEY_FILE is configured the key is the authority and the anchor is
+    always signed, so turning signing off is refused (key_present) rather than recorded as a
+    decision that would not take effect. Unset the key, then run this again."""
+    if not operator or not (reason or "").strip():
+        return {"ok": False, "reason": "operator_decision_required"}
+    if anchor_key_path() is not None:
+        return {"ok": False, "reason": "key_present",
+                "detail": "unset LEQUTIS_ANCHOR_KEY_FILE and take the key out of service first"}
+    if not db_path().exists():
+        return {"ok": False, "reason": "no_database"}
+    ts = now()
+    with connect() as db:
+        db.execute("BEGIN IMMEDIATE")
+        prev = db.execute("SELECT value FROM identity WHERE key='anchor_signing'").fetchone()
+        db.execute("INSERT OR REPLACE INTO identity(key,value) VALUES('anchor_signing','off')")
+        _append_event(db, "anchor.signing", {"signing": "off", "previous": prev["value"] if prev else None,
+                                             "operator_reason": reason.strip(), "ts": ts,
+                                             "operator": True, "method": "operator-cli"})
+        db.execute("COMMIT")
+    _sync_anchor()
+    return {"ok": True, "signing": "off", "operator_reason": reason.strip()}
 
 
 def add_goal(title: str, key: str | None = None) -> dict:
@@ -725,8 +956,9 @@ def recover() -> dict:
             db.execute("DELETE FROM memory_staging WHERE execution_id=?", (ex["id"],))
             db.execute("UPDATE executions SET status='failed', reason='crashed', finished=? WHERE id=?", (ts, ex["id"]))
             db.execute("UPDATE tasks SET status='failed', error='crashed', updated=? WHERE id=?", (ts, ex["task_id"]))
-            attempts = db.execute("SELECT COUNT(*) FROM tasks WHERE agenda_id=? AND status='failed'",
-                                  (ex["agenda_id"],)).fetchone()[0]
+            # attempts are reconstructed from the chain: every execution.failed since the last
+            # chained goal.reopened, plus this one (system 5: no schema change, no column)
+            attempts = _attempts_since_reopen(db, ex["agenda_id"]) + 1
             goal_status = "parked" if attempts >= MAX_ATTEMPTS else "open"
             db.execute("UPDATE agenda SET status=?, updated=? WHERE id=? AND status='running'", (goal_status, ts, ex["agenda_id"]))
             _append_event(db, "execution.recovered", {"execution_id": ex["id"], "task_id": ex["task_id"],
@@ -903,8 +1135,8 @@ def run_once() -> dict:
             db.execute("UPDATE executions SET status='failed', reason=?, finished=? WHERE id=?", (reason, ts, exec_id))
             db.execute("UPDATE tasks SET status='failed', error=?, updated=? WHERE id=?", (reason, ts, task_id))
             # Every failed attempt counts (rejected, crashed, unsupported, error), not only crashes.
-            attempts = db.execute("SELECT COUNT(*) FROM tasks WHERE agenda_id=? AND status='failed'",
-                                  (g["id"],)).fetchone()[0]
+            # The count comes from chained execution.failed events since the last goal.reopened.
+            attempts = _attempts_since_reopen(db, g["id"]) + 1
             parked = park or attempts >= MAX_ATTEMPTS
             db.execute("UPDATE agenda SET status=?, updated=? WHERE id=?", ("parked" if parked else "open", ts, g["id"]))
             body = {"execution_id": exec_id, "reason": reason, "correlation_id": corr, "attempts": attempts,
@@ -1085,8 +1317,35 @@ def main(argv: list[str]) -> int:
         return 0 if r["ok"] else 1
     elif cmd == "recover":
         print(json.dumps(recover(), indent=2))
+    elif cmd == "reopen":
+        args = argv[2:]
+        if not args or args[0].startswith("-"):
+            print("usage: lequtis.py reopen <agenda_id> --operator --reason <text>", file=sys.stderr)
+            return 2
+        operator = "--operator" in args
+        reason = None
+        if "--reason" in args:
+            i = args.index("--reason")
+            reason = " ".join(args[i + 1:]) or None
+        r = reopen(args[0], operator=operator, reason=reason)
+        print(json.dumps(r, indent=2))
+        return 0 if r["ok"] else 1
+    elif cmd == "anchor-signing":
+        args = argv[2:]
+        if not args or args[0] != "off":
+            print("usage: lequtis.py anchor-signing off --operator --reason <text>", file=sys.stderr)
+            return 2
+        operator = "--operator" in args
+        reason = None
+        if "--reason" in args:
+            i = args.index("--reason")
+            reason = " ".join(args[i + 1:]) or None
+        r = anchor_signing_off(operator=operator, reason=reason)
+        print(json.dumps(r, indent=2))
+        return 0 if r["ok"] else 1
     else:
         print("usage: lequtis.py init | goal <title> | run-once | status | verify | reanchor [--operator --reason <text>] | recover"
+              " | reopen <agenda_id> --operator --reason <text> | anchor-signing off --operator --reason <text>"
               "   (approvals are recorded only by core/operator_tool.py approve <agenda_id> --reason <text>)", file=sys.stderr)
         return 2
     return 0

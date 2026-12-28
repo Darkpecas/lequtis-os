@@ -26,3 +26,5 @@ past such a chain. A row typed straight into the store is refused as `approval_u
 store column cannot make an approval reusable. The
 residual limit is the chain itself: a writer who can rewrite the whole state directory and the anchor
 can still forge history, as the first paragraph says.
+
+System 5 additions: the approvals store stays read-only to the kernel; the anchor can be signed with an operator-held HMAC key outside the state directory (verify reports anchor_authenticated, and a signed state dir opened without the key is refused anchor_unauthenticated until the operator records anchor-signing off). While the key is configured the key is the authority: the anchor is always signed, a valid mac is required whatever the identity row says, and `anchor-signing off` is refused `key_present` — the operator turns signing off by unsetting the key first and running the command keyless. tools/pr_gate.py is a checklist helper, not a lock: all agents push through one GitHub account, so the real control on main is branch protection plus Alan's GO GATE.

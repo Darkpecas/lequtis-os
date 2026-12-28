@@ -1,4 +1,4 @@
-# LeQutis v5.6 — skeleton with senses, actions and an approval gate
+# LeQutis v5.6 — skeleton with senses, actions, an approval gate and gate trust
 
 Built like a human: skeleton first, then systems added one at a time.
 This is the skeleton only. Each later system plugs into it without changing the spine.
@@ -82,9 +82,15 @@ is on file. On a single-user host the operator and the worker share one OS princ
 refused as `approval_same_principal`; the gate becomes a real separation only when the approver runs as a
 different OS principal (the tests inject one to prove the positive path).
 
+## Gate trust (system 5, on v5.6, no schema change)
+- The kernel never writes the approvals store (read-only handle only); the operator tool refuses a symlinked store path and a world-writable parent.
+- Anchor MAC: set `LEQUTIS_ANCHOR_KEY_FILE` to a key file outside the state dir. The anchor carries `mac = HMAC-SHA256(key, canonical({events, tip}))`; `verify` reports `anchor_authenticated` and fails `anchor_mac_mismatch` or `anchor_unauthenticated` (missing mac, or a signed state dir opened without the key). While the key is configured a valid mac is required whatever the identity row says; signing off without the key is honoured only when the chain holds the operator's `anchor.signing` event and the identity row agrees with it.
+- `python3 core/lequtis.py anchor-signing off --operator --reason 'why'` is the recorded operator decision that turns signing off (appends `anchor.signing`). While `LEQUTIS_ANCHOR_KEY_FILE` is set it is refused with `key_present`: unset the key (and take it out of service) first, run the command keyless, then verify shows `anchor_authenticated` false.
+- `python3 core/lequtis.py reopen <agenda_id> --operator --reason 'why'` moves a parked goal back to open and appends `goal.reopened`; a reopened amber/red goal needs a fresh approval. Attempts are counted from chained events; a lowered count without a chained reopen fails `verify` (`attempts_without_reopen`), and a `goal.reopened` not written by the operator path fails `reopen_not_operator`.
+- `tools/pr_gate.py <pr.json>` is a checklist helper, not a lock: exit 0 only for an allowed reviewer (Oracle, Chief of Staff, Alan) at the head sha with green required checks and unmerged; otherwise exit 1 with a reason. See docs/system5_notes.md.
 ## Run it
 
-    python3 -m unittest discover -s tests -v          # 86 tests, from the repository root
+    python3 -m unittest discover -s tests -v          # 111 tests, from the repository root
     export LEQUTIS_STATE="$HOME/lequtis-demo"
     python3 core/lequtis.py init
     python3 core/lequtis.py goal "remember: the sky is blue"
@@ -114,7 +120,7 @@ labelled `lequtis-os-kernel-5.6` whose shape is not the 5.6 schema.
 |---|---|---|
 | Senses / actions | action registry; `remember:`, `note <label>:`, `recall:`; external verbs refused before any act (v5.5) | built (Kimi K3) |
 | Approval gate | risk declared per action; Amber/Red needs a recorded approval from a different principal; operator-owned approvals store; expiry; one-time consumption (v5.6, DESIGN.md §4) | built (Kimi K3); follow-up delivered, awaiting Q review and Alan's GO |
-| Gate trust fixes | fail-closed PR gate, reviewer-author check | not built |
+| Gate trust fixes | fail-closed PR gate, reviewer-author check, anchor MAC, operator reopen | built (system 5, on v5.6; see docs/system5_notes.md) |
 | Recovery | single-transaction state+events, anchor lag vs tamper, operator-gated re-anchor, pid-start liveness, attempt cap over crashes/rejections/errors (v5.4.2) | built; backup/restore not built |
 | Review | nightly self-review over `events` | not built |
 
