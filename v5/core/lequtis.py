@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""LeQutis v5.3 skeleton: one spine, one chain, crash-consistent audit.
+"""LeQutis v5.5 skeleton: one spine, one chain, crash-consistent audit, senses and actions.
 
 GOAL -> TASK -> EXECUTION -> STATE -> AUDIT in a single code path (run_once).
 Stdlib only. SQLite, hash-chained event ledger with an out-of-database anchor,
@@ -17,12 +17,20 @@ Systems so far:
         that crashes its worker MAX_CRASHES times is parked.
   v5.4.2 attempt cap counts every failed attempt (crashed, rejected, other), not only
         crashes, so a goal whose verification keeps failing is parked too.
+  v5.5  system 3, senses and actions: every action is a registry entry with parse, act
+        and accept; `remember: <text>` (memory_equals), `note <label>: <text>`
+        (note_equals, a labelled note), `recall: <text>` (memory_present, a read-only
+        sense over persisted memory). External verbs (send, buy, call, post, delete,
+        ...) are refused by parse with unsupported_action before any act, until the
+        approval gate exists (system 4). Any failed attempt counts towards
+        MAX_ATTEMPTS, after which the goal is parked.
 """
 from __future__ import annotations
 
 import hashlib
 import json
 import os
+import re
 import sqlite3
 import subprocess
 import sys
@@ -30,12 +38,26 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
-SCHEMA_REVISION = "lequtis-os-kernel-5.4"
+SCHEMA_REVISION = "lequtis-os-kernel-5.5"
 GENESIS = "0" * 64
 EVIDENCE_LABEL = "LOCAL PROOF, NOT LIVE VPS VERIFIED"
-MAX_ATTEMPTS = 3  # failed executions of any kind (crashed, rejected, error) before a goal is parked
+MAX_ATTEMPTS = 3  # failed attempts of any kind (crashed, rejected, unsupported, error) before a goal is parked
 HERE = Path(__file__).resolve().parent
 VERIFIER = HERE / "verifier_main.py"
+
+# Verbs that would touch the world outside the state directory. No action may be
+# registered for one of these until the approval gate (system 4) exists; a goal
+# starting with one is refused by parse, before any act, and parked (DESIGN.md A5).
+EXTERNAL_VERBS = frozenset({
+    "send", "email", "mail", "message", "text", "reply", "forward", "invite", "notify",
+    "buy", "purchase", "order", "pay", "spend", "transfer", "wire", "refund", "subscribe",
+    "unsubscribe", "cancel", "book", "sell",
+    "call", "phone", "ring",
+    "post", "publish", "tweet", "share", "upload", "deploy", "submit", "apply", "sign",
+    "delete", "remove", "drop", "erase", "wipe",
+    "fetch", "download", "visit", "open", "click",
+    "run", "execute", "shell", "curl", "wget", "ssh", "scp", "install",
+})
 
 
 def state_dir() -> Path:
@@ -282,10 +304,117 @@ def add_goal(title: str, key: str | None = None) -> dict:
     return {"status": "created", "id": gid, "title": title}
 
 
-def _parse_action(title: str) -> tuple[str, str]:
-    if title.startswith("remember: ") and title[len("remember: "):].strip():
-        return "remember", title[len("remember: "):].strip()
-    return "unsupported", title
+# --------------------------------------------------------------------------------------
+# System 3: senses and actions. Each action is a registry entry with three parts:
+#   parse(title)  -> args dict, or None if the title is not this action
+#   act(exec_id, corr, args) -> writes staging or reads state, appends its event, returns
+#                               {"artifact": {...}} for the spine to write
+#   accept(args)  -> the criterion dict; its SHA-256 is sealed at claim time
+# Every criterion type here is deterministic and computed by the verifier itself.
+# --------------------------------------------------------------------------------------
+
+NOTE_RE = re.compile(r"^note\s+([a-z][a-z0-9_-]{0,31}):\s+(\S.*)$")
+
+
+def _parse_remember(title: str) -> dict | None:
+    prefix = "remember: "
+    if title.startswith(prefix) and title[len(prefix):].strip():
+        return {"text": title[len(prefix):].strip()}
+    return None
+
+
+def _parse_note(title: str) -> dict | None:
+    m = NOTE_RE.match(title)
+    if not m:
+        return None
+    return {"label": m.group(1), "text": m.group(2).strip()}
+
+
+def _parse_recall(title: str) -> dict | None:
+    prefix = "recall: "
+    if title.startswith(prefix) and title[len(prefix):].strip():
+        return {"text": title[len(prefix):].strip()}
+    return None
+
+
+def _accept_remember(args: dict) -> dict:
+    return {"type": "memory_equals", "text": args["text"]}
+
+
+def _accept_note(args: dict) -> dict:
+    return {"type": "note_equals", "kind": "note:" + args["label"], "label": args["label"], "text": args["text"]}
+
+
+def _accept_recall(args: dict) -> dict:
+    return {"type": "memory_present", "text": args["text"]}
+
+
+def _act_remember(exec_id: str, corr: str, args: dict) -> dict:
+    memory_id, ts = str(uuid.uuid4()), now()
+    with connect() as db:
+        db.execute("BEGIN IMMEDIATE")
+        db.execute("INSERT INTO memory_staging(id,execution_id,idempotency_key,kind,content,created) VALUES (?,?,?,?,?,?)",
+                   (memory_id, exec_id, "memory:" + corr, "semantic", args["text"], ts))
+        _append_event(db, "execution.acted", {"execution_id": exec_id, "staged_memory_id": memory_id,
+                                              "correlation_id": corr, "action": "remember"})
+        db.execute("COMMIT")
+    _sync_anchor()
+    return {"memory_id": memory_id, "artifact": {
+        "correlation_id": corr, "execution_id": exec_id, "memory_id": memory_id,
+        "content": args["text"], "evidence_label": EVIDENCE_LABEL}}
+
+
+def _act_note(exec_id: str, corr: str, args: dict) -> dict:
+    memory_id, ts = str(uuid.uuid4()), now()
+    kind = "note:" + args["label"]
+    with connect() as db:
+        db.execute("BEGIN IMMEDIATE")
+        db.execute("INSERT INTO memory_staging(id,execution_id,idempotency_key,kind,content,created) VALUES (?,?,?,?,?,?)",
+                   (memory_id, exec_id, "memory:" + corr, kind, args["text"], ts))
+        _append_event(db, "execution.acted", {"execution_id": exec_id, "staged_memory_id": memory_id,
+                                              "correlation_id": corr, "action": "note", "kind": kind})
+        db.execute("COMMIT")
+    _sync_anchor()
+    return {"memory_id": memory_id, "artifact": {
+        "correlation_id": corr, "execution_id": exec_id, "memory_id": memory_id, "kind": kind,
+        "label": args["label"], "content": args["text"], "evidence_label": EVIDENCE_LABEL}}
+
+
+def _act_recall(exec_id: str, corr: str, args: dict) -> dict:
+    """A sense: reads persisted memory only. Writes nothing to staging."""
+    with connect() as db:
+        ids = [r["id"] for r in db.execute("SELECT id FROM memory WHERE content=? ORDER BY id", (args["text"],))]
+    with connect() as db:
+        db.execute("BEGIN IMMEDIATE")
+        _append_event(db, "execution.observed", {"execution_id": exec_id, "correlation_id": corr,
+                                                 "action": "recall", "found": bool(ids), "memory_ids": ids})
+        db.execute("COMMIT")
+    _sync_anchor()
+    return {"memory_id": None, "artifact": {
+        "correlation_id": corr, "execution_id": exec_id, "found": bool(ids), "memory_ids": ids,
+        "content": args["text"], "evidence_label": EVIDENCE_LABEL}}
+
+
+ACTIONS = {
+    "remember": {"parse": _parse_remember, "act": _act_remember, "accept": _accept_remember},
+    "note": {"parse": _parse_note, "act": _act_note, "accept": _accept_note},
+    "recall": {"parse": _parse_recall, "act": _act_recall, "accept": _accept_recall},
+}
+
+
+def _parse_action(title: str) -> tuple[str, dict]:
+    """Return (action, args). External verbs are refused here, before any act, whatever
+    else the title says. Unknown or malformed goals come back as ('unsupported', {})."""
+    m = re.match(r"\s*([A-Za-z]+)", title)
+    verb = m.group(1).lower() if m else ""
+    if verb in EXTERNAL_VERBS:
+        return "unsupported", {"refused": "external_side_effect", "verb": verb}
+    stripped = title.strip()
+    for name, spec in ACTIONS.items():
+        args = spec["parse"](stripped)
+        if args is not None:
+            return name, args
+    return "unsupported", {}
 
 
 def _proc_start(pid) -> str | None:
@@ -315,8 +444,9 @@ def _pid_alive(pid, start: str | None = None) -> bool:
 
 def recover() -> dict:
     """Close executions whose worker process is gone: staging is discarded, the
-    execution and task become failed('crashed'), the goal returns to open, and an
-    `execution.recovered` event is chained in the same transaction."""
+    execution and task become failed('crashed'), the goal returns to open (or parked
+    once it has MAX_ATTEMPTS failed attempts), and an `execution.recovered` event is
+    chained in the same transaction."""
     init()
     recovered = []
     with connect() as db:
@@ -329,13 +459,13 @@ def recover() -> dict:
             db.execute("DELETE FROM memory_staging WHERE execution_id=?", (ex["id"],))
             db.execute("UPDATE executions SET status='failed', reason='crashed', finished=? WHERE id=?", (ts, ex["id"]))
             db.execute("UPDATE tasks SET status='failed', error='crashed', updated=? WHERE id=?", (ts, ex["task_id"]))
-            failures = db.execute("SELECT COUNT(*) FROM executions WHERE agenda_id=? AND status='failed'",
-                                 (ex["agenda_id"],)).fetchone()[0]
-            goal_status = "parked" if failures >= MAX_ATTEMPTS else "open"
+            attempts = db.execute("SELECT COUNT(*) FROM tasks WHERE agenda_id=? AND status='failed'",
+                                  (ex["agenda_id"],)).fetchone()[0]
+            goal_status = "parked" if attempts >= MAX_ATTEMPTS else "open"
             db.execute("UPDATE agenda SET status=?, updated=? WHERE id=? AND status='running'", (goal_status, ts, ex["agenda_id"]))
             _append_event(db, "execution.recovered", {"execution_id": ex["id"], "task_id": ex["task_id"],
                                                       "agenda_id": ex["agenda_id"], "correlation_id": ex["correlation_id"],
-                                                      "failed_attempts": failures, "goal_status": goal_status})
+                                                      "attempts": attempts, "goal_status": goal_status})
             recovered.append(ex["correlation_id"])
         db.execute("COMMIT")
     if recovered:
@@ -345,8 +475,9 @@ def recover() -> dict:
 
 def run_once() -> dict:
     """The one spine. Claims the next open goal, writes task and execution rows,
-    seals the criterion, acts into staging, verifies in a separate process, and
-    promotes state only on acceptance. State and audit events share one transaction."""
+    seals the criterion, acts (staging, or a read-only observation) into an artifact,
+    verifies in a separate process, and promotes state only on acceptance. State and
+    audit events share one transaction."""
     init()
     recover()
     corr = str(uuid.uuid4())
@@ -356,11 +487,14 @@ def run_once() -> dict:
         if g is None:
             db.execute("COMMIT")
             return {"status": "idle", "evidence_label": EVIDENCE_LABEL}
-        action, text = _parse_action(g["title"])
+        action, args = _parse_action(g["title"])
+        spec = ACTIONS.get(action)
         task_id, exec_id, ts = str(uuid.uuid4()), str(uuid.uuid4()), now()
         tkey = f"{g['id']}:attempt:{uuid.uuid4().hex[:8]}"
-        accept = {"type": "memory_equals", "text": text} if action == "remember" else {"type": "unsupported"}
-        payload = {"text": text, "accept": accept}
+        accept = spec["accept"](args) if spec else {"type": "unsupported"}
+        payload = {"text": args.get("text", g["title"]), "accept": accept}
+        if spec is None:
+            payload["raw"] = g["title"]
         csha = seal(accept)
         db.execute("INSERT INTO tasks(id,agenda_id,idempotency_key,title,action,status,payload,created,updated) VALUES (?,?,?,?,?,?,?,?,?)",
                    (task_id, g["id"], tkey, g["title"], action, "running", json.dumps(payload, sort_keys=True), ts, ts))
@@ -374,42 +508,41 @@ def run_once() -> dict:
         db.execute("COMMIT")
     _sync_anchor()
 
-    def fail(reason: str, park: bool = False) -> dict:
+    def fail(reason: str, park: bool = False, extra: dict | None = None) -> dict:
         ts = now()
         with connect() as db:
             db.execute("BEGIN IMMEDIATE")
             db.execute("DELETE FROM memory_staging WHERE execution_id=?", (exec_id,))
             db.execute("UPDATE executions SET status='failed', reason=?, finished=? WHERE id=?", (reason, ts, exec_id))
             db.execute("UPDATE tasks SET status='failed', error=?, updated=? WHERE id=?", (reason, ts, task_id))
-            # Count every failed attempt for this goal (crashed, rejected, unsupported, error), not only crashes.
-            attempts = db.execute("SELECT COUNT(*) FROM executions WHERE agenda_id=? AND status='failed'",
+            # Every failed attempt counts (rejected, crashed, unsupported, error), not only crashes.
+            attempts = db.execute("SELECT COUNT(*) FROM tasks WHERE agenda_id=? AND status='failed'",
                                   (g["id"],)).fetchone()[0]
-            goal_status = "parked" if park or attempts >= MAX_ATTEMPTS else "open"
-            db.execute("UPDATE agenda SET status=?, updated=? WHERE id=?", (goal_status, ts, g["id"]))
-            _append_event(db, "execution.failed", {"execution_id": exec_id, "reason": reason, "correlation_id": corr,
-                                                   "attempts": attempts, "goal_status": goal_status})
+            parked = park or attempts >= MAX_ATTEMPTS
+            db.execute("UPDATE agenda SET status=?, updated=? WHERE id=?", ("parked" if parked else "open", ts, g["id"]))
+            body = {"execution_id": exec_id, "reason": reason, "correlation_id": corr, "attempts": attempts,
+                    "goal_status": "parked" if parked else "open"}
+            if extra:
+                body.update(extra)
+            _append_event(db, "execution.failed", body)
             db.execute("COMMIT")
         _sync_anchor()
         return {"status": "failed", "reason": reason, "agenda_id": g["id"], "correlation_id": corr,
-                "attempts": attempts, "goal_status": goal_status, "evidence_label": EVIDENCE_LABEL}
+                "attempts": attempts, "goal_status": "parked" if parked else "open",
+                "evidence_label": EVIDENCE_LABEL}
 
-    if action != "remember":
-        return fail("unsupported_action", park=True)
-    memory_id = str(uuid.uuid4())
-    ts = now()
+    if spec is None:
+        extra = {"refused": args["refused"], "verb": args["verb"]} if args.get("refused") else None
+        return fail("unsupported_action", park=True, extra=extra)
+
+    memory_id = None
     try:
-        with connect() as db:
-            db.execute("BEGIN IMMEDIATE")
-            db.execute("INSERT INTO memory_staging(id,execution_id,idempotency_key,kind,content,created) VALUES (?,?,?,?,?,?)",
-                       (memory_id, exec_id, "memory:" + corr, "semantic", text, ts))
-            _append_event(db, "execution.acted", {"execution_id": exec_id, "staged_memory_id": memory_id, "correlation_id": corr})
-            db.execute("COMMIT")
-        _sync_anchor()
+        acted = spec["act"](exec_id, corr, args)
+        memory_id = acted.get("memory_id")
         root = artifact_root()
         root.mkdir(parents=True, exist_ok=True)
         rel = corr + ".json"
-        doc = canonical({"correlation_id": corr, "execution_id": exec_id, "memory_id": memory_id,
-                         "content": text, "evidence_label": EVIDENCE_LABEL}) + "\n"
+        doc = canonical(acted["artifact"]) + "\n"
         fd = os.open(str(root / rel), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             fh.write(doc)
@@ -429,21 +562,39 @@ def run_once() -> dict:
     try:
         db.execute("BEGIN IMMEDIATE")
         st = db.execute("SELECT * FROM memory_staging WHERE execution_id=?", (exec_id,)).fetchall()
-        if len(st) != 1:
-            db.execute("ROLLBACK")
-            db.close()
-            return fail("staging_row_count")
-        db.execute("INSERT INTO memory(id,idempotency_key,kind,content,created,updated) VALUES (?,?,?,?,?,?)",
-                   (st[0]["id"], st[0]["idempotency_key"], st[0]["kind"], st[0]["content"], st[0]["created"], ts))
-        db.execute("DELETE FROM memory_staging WHERE execution_id=?", (exec_id,))
-        db.execute("UPDATE executions SET status='succeeded', verdict='accepted', reason='ok', finished=? WHERE id=?", (ts, exec_id))
-        db.execute("UPDATE tasks SET status='completed', result=?, updated=? WHERE id=?",
-                   (json.dumps({"memory_id": memory_id, "content": text}, sort_keys=True), ts, task_id))
-        db.execute("UPDATE agenda SET status='complete', updated=? WHERE id=?", (ts, g["id"]))
-        _append_event(db, "execution.verified", {"execution_id": exec_id, "verdict": "accepted", "verifier_pid": verdict.get("verifier_pid"), "correlation_id": corr})
-        _append_event(db, "state.updated", {"agenda_id": g["id"], "task_id": task_id, "memory_id": memory_id, "correlation_id": corr})
-        _append_event(db, "audit.closed", {"correlation_id": corr, "agenda_id": g["id"], "task_id": task_id})
-        db.execute("COMMIT")
+        if action == "recall":
+            # A sense writes nothing: there must be no staged row, and nothing is promoted.
+            if len(st) != 0:
+                db.execute("ROLLBACK")
+                db.close()
+                return fail("staging_row_count")
+            db.execute("UPDATE executions SET status='succeeded', verdict='accepted', reason='ok', finished=? WHERE id=?", (ts, exec_id))
+            db.execute("UPDATE tasks SET status='completed', result=?, updated=? WHERE id=?",
+                       (json.dumps({"found": True, "memory_ids": acted["artifact"]["memory_ids"], "content": args["text"]}, sort_keys=True), ts, task_id))
+            db.execute("UPDATE agenda SET status='complete', updated=? WHERE id=?", (ts, g["id"]))
+            _append_event(db, "execution.verified", {"execution_id": exec_id, "verdict": "accepted", "verifier_pid": verdict.get("verifier_pid"), "correlation_id": corr})
+            _append_event(db, "state.updated", {"agenda_id": g["id"], "task_id": task_id, "memory_ids": acted["artifact"]["memory_ids"], "correlation_id": corr})
+            _append_event(db, "audit.closed", {"correlation_id": corr, "agenda_id": g["id"], "task_id": task_id})
+            db.execute("COMMIT")
+        else:
+            if len(st) != 1:
+                db.execute("ROLLBACK")
+                db.close()
+                return fail("staging_row_count")
+            db.execute("INSERT INTO memory(id,idempotency_key,kind,content,created,updated) VALUES (?,?,?,?,?,?)",
+                       (st[0]["id"], st[0]["idempotency_key"], st[0]["kind"], st[0]["content"], st[0]["created"], ts))
+            db.execute("DELETE FROM memory_staging WHERE execution_id=?", (exec_id,))
+            db.execute("UPDATE executions SET status='succeeded', verdict='accepted', reason='ok', finished=? WHERE id=?", (ts, exec_id))
+            result = {"memory_id": memory_id, "content": args["text"]}
+            if action == "note":
+                result["kind"] = "note:" + args["label"]
+            db.execute("UPDATE tasks SET status='completed', result=?, updated=? WHERE id=?",
+                       (json.dumps(result, sort_keys=True), ts, task_id))
+            db.execute("UPDATE agenda SET status='complete', updated=? WHERE id=?", (ts, g["id"]))
+            _append_event(db, "execution.verified", {"execution_id": exec_id, "verdict": "accepted", "verifier_pid": verdict.get("verifier_pid"), "correlation_id": corr})
+            _append_event(db, "state.updated", {"agenda_id": g["id"], "task_id": task_id, "memory_id": memory_id, "correlation_id": corr})
+            _append_event(db, "audit.closed", {"correlation_id": corr, "agenda_id": g["id"], "task_id": task_id})
+            db.execute("COMMIT")
     except Exception:
         try:
             db.execute("ROLLBACK")
@@ -453,7 +604,7 @@ def run_once() -> dict:
     db.close()
     _sync_anchor()
     return {"status": "succeeded", "agenda_id": g["id"], "task_id": task_id, "execution_id": exec_id,
-            "correlation_id": corr, "memory_id": memory_id, "evidence_label": EVIDENCE_LABEL}
+            "correlation_id": corr, "action": action, "memory_id": memory_id, "evidence_label": EVIDENCE_LABEL}
 
 
 def _verify(exec_id: str, challenge: str) -> dict:

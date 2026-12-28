@@ -1,4 +1,4 @@
-# LeQutis v5.4.2 — skeleton
+# LeQutis v5.5 — skeleton with senses and actions
 
 Built like a human: skeleton first, then systems added one at a time.
 This is the skeleton only. Each later system plugs into it without changing the spine.
@@ -27,16 +27,24 @@ This is the skeleton only. Each later system plugs into it without changing the 
    `execution.verified`, `state.updated`, `audit.closed`, or `execution.failed`), plus `criterion.sealed` at claim time.
    The chain tip is also anchored in `anchor.json` outside the database, so truncation fails `verify`.
 
-## Supported action (skeleton scope)
+## Supported actions (system 3, v5.5)
 
-- `remember: <text>` — writes one memory row and an artifact, verified by `memory_equals`.
+- `remember: <text>` — writes one memory row (kind `semantic`), verified by `memory_equals`.
+- `note <label>: <text>` — writes a labelled note (kind `note:<label>`), verified by `note_equals`
+  (kind, label and text are all sealed at claim time).
+- `recall: <text>` — a read-only sense over persisted memory: no staging row, verified by
+  `memory_present`; fails closed (`memory_absent`) when nothing matches.
+- External verbs (`send`, `email`, `buy`, `order`, `pay`, `call`, `post`, `delete`, `publish`,
+  `upload`, `transfer`, `book`, `subscribe`, `deploy`, `run`, ...) are refused by parse before
+  any act: goal `parked`, no staging, no artifact, `execution.failed` carries
+  `refused: external_side_effect` and the verb. They stay refused until the approval gate exists.
 - Anything else fails closed and is **parked**: task `failed`, execution `failed`, goal `parked`,
   no memory row, and the next open goal runs (no head-of-line blocking).
 
 ## Run it
 
     cd /workspace/lequtis_v5
-    python3 -m unittest discover -s tests -v          # 23 tests
+    python3 -m unittest discover -s tests -v          # 39 tests
     export LEQUTIS_STATE=/tmp/lequtis-demo
     python3 core/lequtis.py init
     python3 core/lequtis.py goal "remember: the sky is blue"
@@ -47,7 +55,7 @@ This is the skeleton only. Each later system plugs into it without changing the 
     python3 core/lequtis.py recover                  # close runs whose worker died
 
 Environment: `LEQUTIS_STATE` (default `~/.lequtis`); SQLite database `lequtis.db`,
-artifacts in `artifacts/`. Schema revision `lequtis-os-kernel-5.4`.
+artifacts in `artifacts/`. Schema revision `lequtis-os-kernel-5.5`.
 
 `status` on a state directory that does not exist creates nothing. Python 3 stdlib only.
 
@@ -55,13 +63,13 @@ artifacts in `artifacts/`. Schema revision `lequtis-os-kernel-5.4`.
 
 | System | What it adds | State |
 |---|---|---|
-| Senses / actions | up to three local actions with deterministic criteria (DESIGN.md §3) | Kimi K3 building |
-| Approval gate | Amber/Red classification before any external act | not built |
+| Senses / actions | action registry; `remember:`, `note <label>:`, `recall:`; external verbs refused before any act (v5.5) | built (Kimi K3) |
+| Approval gate | risk declared per action; Amber/Red needs a recorded approval from a different principal (DESIGN.md §4) | next; design folded into DESIGN.md |
 | Gate trust fixes | fail-closed PR gate, reviewer-author check | not built |
 | Recovery | single-transaction state+events, anchor lag vs tamper, operator-gated re-anchor, pid-start liveness, attempt cap over crashes/rejections/errors (v5.4.2) | built; backup/restore not built |
 | Review | nightly self-review over `events` | not built |
 
-v5.4 also checks worker pid start time against pid reuse. v5.4.2 counts every failed attempt (crashed, rejected, unsupported, error) and parks a goal after 3, and `init` refuses to relabel a mismatched schema revision.
+v5.4 also checks worker pid start time against pid reuse. v5.4.2 counts every failed attempt (crashed, rejected, unsupported, error) and parks a goal after 3, and `init` refuses to relabel a mismatched schema revision. v5.5 adds the action registry, two new actions and one read-only sense; each criterion is deterministic and computed by the separate verifier.
 
 ## Threat model
 

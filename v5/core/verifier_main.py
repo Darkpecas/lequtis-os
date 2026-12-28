@@ -1,7 +1,19 @@
 #!/usr/bin/env python3
 """Separate-process verifier. Checks the acceptance criterion sealed at claim time
-against the staged memory row and the artifact the worker wrote. It never reads a
-hash the worker supplied, and it checks the seal against the chained event log."""
+against the staged memory row (or, for a read-only sense, the absence of one), the
+artifact the worker wrote, and the persisted memory table where the criterion says so.
+It never reads a hash the worker supplied, and it checks the seal against the chained
+event log.
+
+Criterion types (ACCEPT_TYPES):
+  memory_equals   remember: one staged row keyed memory:<corr>, kind semantic, content == text;
+                  artifact content == text.
+  note_equals     note <label>: <text>: one staged row keyed memory:<corr>, kind note:<label>,
+                  content == text; artifact kind == note:<label>, label == <label>, content == text.
+  memory_present  recall: <text>: read-only. No staged row. The memory table must hold at least
+                  one row with content == text (else memory_absent), exactly the rows the
+                  artifact names, and found must agree.
+"""
 from __future__ import annotations
 
 import argparse
@@ -14,6 +26,8 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
+ACCEPT_TYPES = frozenset({"memory_equals", "note_equals", "memory_present"})
+
 
 def now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
@@ -21,6 +35,62 @@ def now() -> str:
 
 def canonical(obj) -> str:
     return json.dumps(obj, sort_keys=True, separators=(",", ":"))
+
+
+def _check_remember(db, accept, parsed, execution_id, corr, reasons):
+    rows = db.execute(
+        "SELECT kind, content FROM memory_staging WHERE execution_id=? AND idempotency_key=?",
+        (execution_id, "memory:" + corr)).fetchall()
+    if len(rows) != 1:
+        reasons.append("staged_memory_row_count")
+    else:
+        if rows[0]["kind"] != "semantic":
+            reasons.append("memory_kind_mismatch")
+        if rows[0]["content"] != accept["text"]:
+            reasons.append("memory_content_mismatch")
+    if isinstance(parsed, dict) and parsed.get("content") != accept["text"]:
+        reasons.append("artifact_content_mismatch")
+
+
+def _check_note(db, accept, parsed, execution_id, corr, reasons):
+    rows = db.execute(
+        "SELECT kind, content FROM memory_staging WHERE execution_id=? AND idempotency_key=?",
+        (execution_id, "memory:" + corr)).fetchall()
+    if len(rows) != 1:
+        reasons.append("staged_memory_row_count")
+    else:
+        if rows[0]["kind"] != accept["kind"]:
+            reasons.append("memory_kind_mismatch")
+        if rows[0]["content"] != accept["text"]:
+            reasons.append("memory_content_mismatch")
+    if isinstance(parsed, dict):
+        if parsed.get("kind") != accept["kind"]:
+            reasons.append("artifact_kind_mismatch")
+        if parsed.get("label") != accept["label"]:
+            reasons.append("artifact_label_mismatch")
+        if parsed.get("content") != accept["text"]:
+            reasons.append("artifact_content_mismatch")
+
+
+def _check_recall(db, accept, parsed, execution_id, corr, reasons):
+    # A sense must not stage anything: it reads persisted memory and writes only its artifact.
+    staged = db.execute("SELECT COUNT(*) FROM memory_staging WHERE execution_id=?", (execution_id,)).fetchone()[0]
+    if staged != 0:
+        reasons.append("staged_memory_row_count")
+    ids = [r["id"] for r in db.execute("SELECT id FROM memory WHERE content=? ORDER BY id", (accept["text"],))]
+    # The criterion is memory_present: a sense that finds nothing fails closed.
+    if not ids:
+        reasons.append("memory_absent")
+    if isinstance(parsed, dict):
+        if parsed.get("memory_ids") != ids:
+            reasons.append("artifact_memory_ids_mismatch")
+        if parsed.get("found") is not bool(ids):
+            reasons.append("artifact_found_mismatch")
+        if parsed.get("content") != accept["text"]:
+            reasons.append("artifact_content_mismatch")
+
+
+CHECKS = {"memory_equals": _check_remember, "note_equals": _check_note, "memory_present": _check_recall}
 
 
 def main(argv=None) -> int:
@@ -80,20 +150,16 @@ def main(argv=None) -> int:
                         parsed = None
                     if not isinstance(parsed, dict) or parsed.get("correlation_id") != corr:
                         reasons.append("artifact_correlation_mismatch")
-                    if accept.get("type") == "memory_equals":
-                        rows = db.execute(
-                            "SELECT content FROM memory_staging WHERE execution_id=? AND idempotency_key=?",
-                            (a.execution_id, "memory:" + corr)).fetchall()
-                        if len(rows) != 1:
-                            reasons.append("staged_memory_row_count")
-                        elif rows[0]["content"] != accept["text"]:
-                            reasons.append("memory_content_mismatch")
-                        if isinstance(parsed, dict) and parsed.get("content") != accept["text"]:
-                            reasons.append("artifact_content_mismatch")
+                    check = CHECKS.get(accept.get("type"))
+                    if check is None:
+                        reasons.append("unsupported_criterion")
+                    else:
+                        try:
+                            check(db, accept, parsed, a.execution_id, corr, reasons)
+                        except (KeyError, TypeError):
+                            reasons.append("criterion_malformed")
                         if task["status"] != "running" or ex["status"] != "running":
                             reasons.append("state_not_running")
-                    else:
-                        reasons.append("unsupported_criterion")
                 if not reasons:
                     verdict = "accepted"
         db.execute(
