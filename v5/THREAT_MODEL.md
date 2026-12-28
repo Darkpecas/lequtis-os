@@ -63,3 +63,16 @@ its own: it reports what the chain and the tables say at review time, and a prin
 rewrite the whole state directory can rewrite both (see the first paragraph). A lagging anchor
 is listed as an `anchor_lag` item before the review appends its own event and syncs the anchor
 to the new tip.
+System 8b (outbox): an approved external action is never sent by `run_once`. The claim writes one
+`pending` outbox row in the same transaction as `approval.consumed`, and only the operator-run
+`operator_tool.py deliver <outbox_id>` calls a registered adapter, once per attempt. Delivery is
+at-most-once with a recorded gap: the row is committed `attempt_recorded` before the adapter is
+called, so a crash after the provider accepted leaves a marker, not a silent retry. A second
+`deliver` trusts only the provider's signed ledger, outside the state dir: an entry reconciles,
+no entry means one resend with the same idempotency key, and a missing, unreadable or badly
+signed ledger is `delivery_in_doubt` with nothing called. A row left `pending` when the next
+approved external goal is claimed or when `review.closed` is appended gets one `outbox.gap` and
+is never auto-resent. `verify` confirms every delivered receipt against the ledger and never
+against the outbox, so a receipt forged in the database or the chain is `receipt_unconfirmed`;
+an adversary who can forge the provider's signature, or who holds the provider key, is outside
+this boundary. Adapters must be idempotent on the key. No external action and no adapter ship.

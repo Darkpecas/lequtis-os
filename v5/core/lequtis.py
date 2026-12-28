@@ -39,6 +39,16 @@ Systems so far:
         then verifies the copy against its own anchor; `restore --from <dir> --to <newdir>`
         validates the backup, restores into a new directory and verifies it there. Neither
         command appends an event to the live chain. See docs/system8a_notes.md.
+  v5.7b system 8b, outbox (DESIGN.md sections 5.5 and 5.5a): the only path by which anything
+        leaves the machine, at-most-once with a recorded gap. An approved external action
+        (ACTIONS[name] with "external": True) writes one outbox row `pending` at claim, in
+        the same transaction as approval.consumed; run_once never calls an adapter. An
+        operator-run deliver (core/operator_tool.py) records an attempt, calls the one
+        registered adapter (OUTBOX_ADAPTERS[name]), and records the provider's receipt and
+        outbox.delivered; a row still pending at the next approved external claim or at
+        review.closed is reported as outbox.gap and never auto-resent. verify reads the
+        provider's signed ledger (LEQUTIS_PROVIDER_LEDGER, LEQUTIS_PROVIDER_KEY_FILE), never
+        the outbox. See docs/system8b_notes.md.
 """
 from __future__ import annotations
 
@@ -184,6 +194,17 @@ CREATE TABLE IF NOT EXISTS events (
     ts TEXT NOT NULL, event_type TEXT NOT NULL, payload TEXT NOT NULL,
     previous_hash TEXT NOT NULL, event_hash TEXT NOT NULL);
 """
+
+# System 8b: the outbox. Additive on 5.7 (no revision bump): a 5.7 state dir created before
+# system 8b lacks only this table and is recognised by _shape_matches against
+# SCHEMA.replace(OUTBOX_TABLE, "") in init(); CREATE TABLE IF NOT EXISTS then adds it.
+OUTBOX_TABLE = """CREATE TABLE IF NOT EXISTS outbox (
+    id TEXT PRIMARY KEY, agenda_id TEXT NOT NULL, goal_sha256 TEXT NOT NULL,
+    action TEXT NOT NULL, payload TEXT NOT NULL, idempotency_key TEXT NOT NULL,
+    state TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, created TEXT NOT NULL,
+    delivered_at TEXT, receipt TEXT);
+"""
+SCHEMA = SCHEMA + OUTBOX_TABLE
 
 # The schema as it stood at lequtis-os-kernel-5.6 (system 4/5): the 5.7 shape without the
 # memory lifecycle columns. Kept so a state dir labelled 5.6 can be recognised and carried
@@ -542,7 +563,11 @@ def init() -> dict:
             if rev and rev["value"] != SCHEMA_REVISION:
                 raise SystemExit(f"schema guard: database is {rev['value']}, not {SCHEMA_REVISION}")
             if rev and rev["value"] == SCHEMA_REVISION and not _shape_matches(db, SCHEMA):
-                raise SystemExit(f"schema guard: database is {SCHEMA_REVISION} but its shape is not the 5.7 schema; refusing to open it")
+                # System 8b: the outbox table is additive on 5.7. A 5.7 dir created before it
+                # lacks only that table; CREATE TABLE IF NOT EXISTS below adds it. Any other
+                # shape difference is still refused.
+                if not _shape_matches(db, SCHEMA.replace(OUTBOX_TABLE, "")):
+                    raise SystemExit(f"schema guard: database is {SCHEMA_REVISION} but its shape is not the 5.7 schema; refusing to open it")
         db.executescript(SCHEMA)
         cols = {r["name"] for r in db.execute("PRAGMA table_info(executions)")}
         if "worker_start" not in cols:
@@ -827,6 +852,9 @@ def _verify_parts(db, rows, anchor, key_configured: bool, key: bytes | None, sta
             return {"ok": False, "events": len(rows), "tip": tip, "reason": reason, "seq": seq}
     if mem_reason is not None:
         return {"ok": False, "events": len(rows), "tip": tip, "reason": mem_reason, "memory_id": mem_id}
+    rec_reason, rec_oid = _outbox_receipt_check(db, rows)
+    if rec_reason is not None:
+        return {"ok": False, "events": len(rows), "tip": tip, "reason": rec_reason, "outbox_id": rec_oid}
     if anchor is None:
         return {"ok": False, "events": len(rows), "tip": tip, "reason": "anchor_missing"}
     auth_reason, authenticated = _anchor_auth_with(anchor, rows, key_configured, key, state)
@@ -865,6 +893,9 @@ def reanchor(operator: bool = False, reason: str | None = None) -> dict:
             return {"ok": False, "reason": reason, "seq": seq}
     if mem_reason is not None:
         return {"ok": False, "reason": mem_reason, "memory_id": mem_id}
+    rec_reason, rec_oid = _outbox_receipt_check(db, rows)
+    if rec_reason is not None:
+        return {"ok": False, "reason": rec_reason, "outbox_id": rec_oid}
     anchor = _read_anchor()
     if anchor is None:
         return {"ok": False, "reason": "anchor_missing_requires_operator"}
@@ -1144,15 +1175,23 @@ ACTION_RISK = {
     "log": "green",   # option-b ruling, same three conditions as remember: (DESIGN 5.2)
     "forget": "red",  # deletion: needs a gate approval from a different principal
 }
+# System 8b: action name -> adapter callable(idempotency_key, payload) -> receipt dict. No
+# external adapter is registered in v5 and run_once never calls one; only the operator's
+# deliver (core/operator_tool.py) reads this registry.
+OUTBOX_ADAPTERS: dict = {}
 
 
 def action_risk(action: str) -> str | None:
     """Declared risk of a registered action; None when the action is not registered.
-    A registered action with no declared (or an unknown) risk is amber, fail closed."""
+    A registered action with no declared (or an unknown) risk is amber, fail closed. An
+    action registered with "external": True is at least amber whatever its declaration."""
     if action not in ACTIONS:
         return None
     declared = ACTION_RISK.get(action)
-    return declared if declared in RISKS else "amber"
+    risk = declared if declared in RISKS else "amber"
+    if ACTIONS[action].get("external") and risk == "green":
+        return "amber"
+    return risk
 
 
 def _parse_action(title: str) -> tuple[str, dict]:
@@ -1312,6 +1351,7 @@ def _run_once(skip: set | None = None) -> dict:
     corr = str(uuid.uuid4())
     gated = None
     claimed = None
+    outbox_id = None
     with connect() as db:
         db.execute("BEGIN IMMEDIATE")
         worker = os_principal()
@@ -1404,6 +1444,16 @@ def _run_once(skip: set | None = None) -> dict:
                                                     "execution_id": exec_id, "goal_sha256": gsha,
                                                     "approver_principal": approval["approver_principal"],
                                                     "worker_principal": worker})
+        if approval is not None and spec is not None and spec.get("external"):
+            # System 8b (DESIGN 5.5): an approved external goal, at claim, writes its outbox row
+            # pending in the same transaction as approval.consumed. Any earlier row still
+            # pending is reported once as a gap here and is never auto-resent. run_once never
+            # calls an adapter.
+            _outbox_append_gaps(db)
+            outbox_id = str(uuid.uuid4())
+            db.execute("INSERT INTO outbox(id,agenda_id,goal_sha256,action,payload,idempotency_key,state,attempts,created,delivered_at,receipt) "
+                       "VALUES (?,?,?,?,?,?,?,?,?,NULL,NULL)",
+                       (outbox_id, g["id"], gsha, action, canonical(args), corr, "pending", 0, ts))
         _append_event(db, "criterion.sealed", {"execution_id": exec_id, "correlation_id": corr, "criterion_sha256": csha})
         _append_event(db, "task.created", {"task_id": task_id, "action": action, "correlation_id": corr})
         _append_event(db, "execution.started", {"execution_id": exec_id, "task_id": task_id, "correlation_id": corr})
@@ -1582,8 +1632,14 @@ def _run_once(skip: set | None = None) -> dict:
         with connect() as ck:
             ck.execute("PRAGMA wal_checkpoint(TRUNCATE)")
     _sync_anchor()
-    return {"status": "succeeded", "agenda_id": g["id"], "task_id": task_id, "execution_id": exec_id,
-            "correlation_id": corr, "action": action, "memory_id": memory_id, "evidence_label": EVIDENCE_LABEL}
+    result = {"status": "succeeded", "agenda_id": g["id"], "task_id": task_id, "execution_id": exec_id,
+              "correlation_id": corr, "action": action, "memory_id": memory_id, "evidence_label": EVIDENCE_LABEL}
+    if outbox_id is not None:
+        # The execution succeeded; nothing has left the machine. Delivery is the operator's
+        # separate step (operator_tool.py deliver), at-most-once.
+        result["outbox_id"] = outbox_id
+        result["delivered"] = False
+    return result
 
 
 def _verify(exec_id: str, challenge: str) -> dict:
@@ -1938,6 +1994,114 @@ def _restore(src: Path, dest: Path) -> dict:
         raise
 
 
+# ---- system 8b: the outbox ---------------------------------------------------
+def _gapped_outbox_ids(db: sqlite3.Connection) -> set:
+    """Outbox rows that already have a chained outbox.gap event."""
+    out = set()
+    for r in db.execute("SELECT payload FROM events WHERE event_type='outbox.gap' ORDER BY seq").fetchall():
+        p = json.loads(r["payload"])
+        if p.get("outbox_id"):
+            out.add(p["outbox_id"])
+    return out
+
+
+def _pending_outbox_rows(db: sqlite3.Connection) -> list:
+    """Every outbox row still pending (empty on a pre-8b shape)."""
+    try:
+        return db.execute("SELECT * FROM outbox WHERE state='pending' ORDER BY created, id").fetchall()
+    except sqlite3.OperationalError:
+        return []  # pre-8b shape
+def _outbox_gap_items(db: sqlite3.Connection) -> list:
+    """Rows still pending that have no outbox.gap yet: a gap is due at the next approved
+    external claim or at review.closed. A pending row merely waiting for the operator's
+    deliver is not a gap until one of those happens."""
+    gapped = _gapped_outbox_ids(db)
+    return [r for r in _pending_outbox_rows(db) if r["id"] not in gapped]
+
+
+def _outbox_append_gaps(db: sqlite3.Connection) -> list:
+    """Append one outbox.gap {outbox_id, agenda_id, idempotency_key} per due row, inside the
+    caller's open transaction. Returns the outbox ids gapped."""
+    out = []
+    for r in _outbox_gap_items(db):
+        _append_event(db, "outbox.gap", {"outbox_id": r["id"], "agenda_id": r["agenda_id"],
+                                         "idempotency_key": r["idempotency_key"]})
+        out.append(r["id"])
+    return out
+
+
+def _provider_ledger_entries() -> list | None:
+    """The provider's signed ledger (LEQUTIS_PROVIDER_LEDGER, key LEQUTIS_PROVIDER_KEY_FILE):
+    one JSON object per line, each with an HMAC-SHA256 sig over its canonical JSON without
+    sig. None when the provider's truth cannot be read or trusted: env missing, file
+    unreadable, bad line, or any signature invalid. Never read from the outbox."""
+    lp = os.environ.get("LEQUTIS_PROVIDER_LEDGER")
+    kp = os.environ.get("LEQUTIS_PROVIDER_KEY_FILE")
+    if not lp or not kp:
+        return None
+    try:
+        key = Path(kp).read_text().strip().encode()
+        if not key:
+            return None
+        text = Path(lp).read_text()
+    except (OSError, UnicodeDecodeError):
+        return None
+    entries = []
+    for line in text.splitlines():
+        if not line.strip():
+            continue
+        try:
+            e = json.loads(line)
+        except ValueError:
+            return None
+        if not isinstance(e, dict) or not isinstance(e.get("sig"), str):
+            return None
+        body = {k: v for k, v in e.items() if k != "sig"}
+        want = hmac.new(key, canonical(body).encode(), hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(e["sig"], want):
+            return None
+        if not isinstance(e.get("receipt_id"), str) or not isinstance(e.get("idempotency_key"), str):
+            return None
+        entries.append(e)
+    return entries
+
+
+def _receipt_confirmed(entries, receipt, idempotency_key: str) -> bool:
+    """True when the provider's signed ledger holds an entry with this receipt_id and
+    idempotency_key, and the receipt names that same idempotency_key."""
+    if entries is None or not isinstance(receipt, dict):
+        return False
+    rid, ikey = receipt.get("receipt_id"), receipt.get("idempotency_key")
+    if not isinstance(rid, str) or not isinstance(ikey, str) or ikey != idempotency_key:
+        return False
+    return any(e.get("receipt_id") == rid and e.get("idempotency_key") == ikey for e in entries)
+
+
+def _outbox_receipt_check(db: sqlite3.Connection, rows) -> tuple[str | None, str | None]:
+    """System 8b (DESIGN 5.5): every outbox.delivered event's receipt, and every row stored
+    delivered, must be confirmed by the provider's signed ledger, never by the outbox alone.
+    Returns (reason, outbox_id) or (None, None)."""
+    try:
+        delivered = db.execute("SELECT * FROM outbox WHERE state='delivered' ORDER BY created, id").fetchall()
+    except sqlite3.OperationalError:
+        delivered = []  # pre-8b shape
+    events = [json.loads(r["payload"]) for r in rows if r["event_type"] == "outbox.delivered"]
+    if not delivered and not events:
+        return None, None
+    entries = _provider_ledger_entries()
+    for r in delivered:
+        try:
+            receipt = json.loads(r["receipt"]) if r["receipt"] else None
+        except ValueError:
+            receipt = None
+        if not _receipt_confirmed(entries, receipt, str(r["idempotency_key"] or "")):
+            return "receipt_unconfirmed", r["id"]
+    for p in events:
+        if not _receipt_confirmed(entries, p.get("receipt"), str(p.get("idempotency_key") or "")):
+            return "receipt_unconfirmed", p.get("outbox_id")
+    return None, None
+
+
 # ---- system 7: nightly review ------------------------------------------------
 def _utc_date() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%d")
@@ -1973,6 +2137,12 @@ def _review_items(db: sqlite3.Connection, rows, ts: str) -> list:
         if str(p.get("expires", "")) and p["expires"] <= ts:
             items.append({"kind": "approval_expired_unconsumed", "approval_id": aid,
                           "agenda_id": p.get("agenda_id")})
+    for r in _pending_outbox_rows(db):
+        # System 8b: every row still pending at review is a gap (one raised at an earlier
+        # claim, or due now when review.closed is appended); the report lists it, ids only
+        # (DESIGN 5.4a).
+        items.append({"kind": "outbox_gap", "outbox_id": r["id"], "agenda_id": r["agenda_id"],
+                      "idempotency_key": r["idempotency_key"]})
     anchor = _read_anchor()
     if anchor is not None and _anchor_relation(rows, anchor) == "anchor_behind":
         items.append({"kind": "anchor_lag", "anchor_events": anchor.get("events"), "events": len(rows)})
@@ -2029,11 +2199,18 @@ def _review() -> dict:
     _fsync_dir(reviews)
     report_sha = hashlib.sha256(data).hexdigest()
     payload = {"from_seq": from_seq, "to_seq": tip, "events": tip - from_seq, "report_sha256": report_sha}
-    seq = event("review.closed", payload)
+    with connect() as db:
+        db.execute("BEGIN IMMEDIATE")
+        gaps = _outbox_append_gaps(db)  # outbox.gap where due, before review.closed
+        seq = _append_event(db, "review.closed", payload)
+        db.execute("COMMIT")
+    _sync_anchor()
     out = dict(report)
     out["report"] = str(path)
     out["report_sha256"] = report_sha
     out["review_closed_seq"] = seq
+    if gaps:
+        out["gaps"] = gaps
     return out
 
 

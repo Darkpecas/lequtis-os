@@ -15,13 +15,26 @@ the command line. On a single-user host the approver and the worker share that
 principal, so the kernel refuses the approval as `approval_same_principal`: that is
 the gate working as designed (fail closed), not a bug.
 
+System 8b: `deliver(outbox_id)` is the operator-run step that sends one pending outbox row
+through the one registered adapter (lequtis.OUTBOX_ADAPTERS[action]). It is the only code
+that calls an adapter; the kernel's run_once never does. At-most-once with a recorded gap
+(DESIGN.md sections 5.5 and 5.5a): deliver first commits state='attempt_recorded' and
+attempts + 1, then calls the adapter, then stores the provider's receipt and appends
+outbox.delivered in one transaction. A second deliver of an attempt_recorded row consults
+the provider's signed ledger: an entry for the key is reconciled without calling the adapter
+again; a ledger that clearly has no entry means the send never happened, so it resends once
+with the same key; a ledger or key that is missing, unreadable or badly signed is
+delivery_in_doubt and nothing is called.
+
 CLI:
   python3 core/operator_tool.py approve <agenda_id> --reason <text>
           [--hours N] [--longer-reason <text>] [--by <name>]
+  python3 core/operator_tool.py deliver <outbox_id>
 """
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import sqlite3
@@ -140,8 +153,128 @@ def record_approval(agenda_id: str, reason: str, *, principal: str | None = None
             "approver_principal": principal, "approved_by": by, "created": created, "expires": expires}
 
 
+def _outbox_approval_ok(db: sqlite3.Connection, row) -> bool:
+    """True when an execution carries a consumed, chained approval for the row's agenda_id
+    and goal_sha256: a chained approval.consumed names an approval_id that has a chained
+    approval.recorded with the same agenda_id and goal_sha256, and an executions row carries
+    that approval_id for the same agenda_id."""
+    recorded = lequtis._recorded_approvals(db)
+    execs = db.execute("SELECT id, approval_id FROM executions WHERE agenda_id=? AND approval_id IS NOT NULL",
+                       (row["agenda_id"],)).fetchall()
+    carried = {e["approval_id"]: e["id"] for e in execs}
+    for r in db.execute("SELECT payload FROM events WHERE event_type='approval.consumed' ORDER BY seq").fetchall():
+        p = json.loads(r["payload"])
+        aid = p.get("approval_id")
+        if aid not in carried or p.get("agenda_id") != row["agenda_id"]:
+            continue
+        rec = recorded.get(aid)
+        if rec is None or rec.get("agenda_id") != row["agenda_id"]:
+            continue
+        if rec.get("goal_sha256") != row["goal_sha256"]:
+            continue
+        return True
+    return False
+
+
+def deliver(outbox_id: str) -> dict:
+    """System 8b: operator-run delivery of one outbox row. Returns {ok, reason?}."""
+    try:
+        return _deliver(outbox_id)
+    except Exception as e:  # never a traceback on the CLI
+        return {"ok": False, "reason": "error", "error": type(e).__name__}
+
+
+def _deliver(outbox_id: str) -> dict:
+    lequtis.init()
+    with lequtis.connect() as db:
+        row = db.execute("SELECT * FROM outbox WHERE id=?", (outbox_id,)).fetchone()
+        if row is None:
+            return {"ok": False, "reason": "unknown_outbox_row"}
+        if row["state"] == "delivered":
+            return {"ok": False, "reason": "already_delivered"}
+        if not _outbox_approval_ok(db, row):
+            return {"ok": False, "reason": "no_approval"}
+        adapter = lequtis.OUTBOX_ADAPTERS.get(row["action"])
+        if adapter is None:
+            return {"ok": False, "reason": "no_adapter"}
+        key, payload = row["idempotency_key"], row["payload"]
+        state = row["state"]
+
+    def _commit_delivery(receipt: dict, from_attempt: bool) -> dict:
+        ts = lequtis.now()
+        with lequtis.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            cur = db.execute("SELECT state FROM outbox WHERE id=?", (outbox_id,)).fetchone()
+            if cur is None or cur["state"] == "delivered":
+                db.execute("ROLLBACK")
+                return {"ok": False, "reason": "already_delivered"}
+            db.execute("UPDATE outbox SET state='delivered', delivered_at=?, receipt=? WHERE id=?",
+                       (ts, lequtis.canonical(receipt), outbox_id))
+            lequtis._append_event(db, "outbox.delivered", {"outbox_id": outbox_id, "agenda_id": row["agenda_id"],
+                                                           "idempotency_key": key, "receipt": receipt})
+            db.execute("COMMIT")
+        lequtis._sync_anchor()
+        out = {"ok": True, "outbox_id": outbox_id, "idempotency_key": key, "receipt": receipt}
+        if from_attempt:
+            out["reconciled"] = True
+        return out
+
+    def _call_adapter() -> tuple[dict | None, dict | None]:
+        """Call the adapter once. Returns (receipt, None) or (None, refusal)."""
+        try:
+            receipt = adapter(key, payload)
+        except Exception:  # the adapter failed; the row stays attempt_recorded
+            return None, {"ok": False, "reason": "adapter_failed", "outbox_id": outbox_id}
+        if (not isinstance(receipt, dict) or not isinstance(receipt.get("receipt_id"), str)
+                or receipt.get("idempotency_key") != key):
+            return None, {"ok": False, "reason": "adapter_bad_receipt", "outbox_id": outbox_id}
+        clean = {"receipt_id": receipt["receipt_id"], "idempotency_key": key, "ts": receipt.get("ts")}
+        return clean, None
+
+    def _record_attempt() -> None:
+        with lequtis.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("UPDATE outbox SET state='attempt_recorded', attempts=attempts+1 WHERE id=? AND state IN ('pending','attempt_recorded')",
+                       (outbox_id,))
+            db.execute("COMMIT")
+
+    if state == "pending":
+        _record_attempt()
+        receipt, refusal = _call_adapter()
+        if refusal is not None:
+            return refusal
+        return _commit_delivery(receipt, from_attempt=False)
+
+    if state == "attempt_recorded":
+        entries = lequtis._provider_ledger_entries()
+        if entries is None:
+            return {"ok": False, "reason": "delivery_in_doubt", "outbox_id": outbox_id}
+        hits = [e for e in entries if e.get("idempotency_key") == key]
+        if hits:
+            e = hits[0]
+            if e.get("payload_sha256") != hashlib.sha256(payload.encode()).hexdigest():
+                return {"ok": False, "reason": "delivery_in_doubt", "outbox_id": outbox_id}
+            receipt = {"receipt_id": e["receipt_id"], "idempotency_key": key, "ts": e.get("ts")}
+            return _commit_delivery(receipt, from_attempt=True)
+        # The provider's ledger clearly has no entry: nothing was sent. Resend once, same key.
+        _record_attempt()
+        receipt, refusal = _call_adapter()
+        if refusal is not None:
+            return refusal
+        return _commit_delivery(receipt, from_attempt=False)
+
+    return {"ok": False, "reason": "unknown_outbox_row"}
+
+
 def main(argv: list[str]) -> int:
     cmd = argv[1] if len(argv) > 1 else ""
+    if cmd == "deliver":
+        if len(argv) != 3:
+            print("usage: operator_tool.py deliver <outbox_id>", file=sys.stderr)
+            return 2
+        out = deliver(argv[2])
+        print(json.dumps(out, indent=2))
+        return 0 if out.get("ok") else 1
     if cmd == "approve":
         p = argparse.ArgumentParser(prog="operator_tool.py approve")
         p.add_argument("agenda_id")
@@ -153,7 +286,7 @@ def main(argv: list[str]) -> int:
         out = record_approval(a.agenda_id, a.reason, by=a.by, hours=a.hours, longer_reason=a.longer_reason)
         print(json.dumps(out, indent=2))
         return 0
-    print("usage: operator_tool.py approve <agenda_id> --reason <text> [--hours N] [--longer-reason <text>] [--by <name>]",
+    print("usage: operator_tool.py approve <agenda_id> --reason <text> [--hours N] [--longer-reason <text>] [--by <name>] | deliver <outbox_id>",
           file=sys.stderr)
     return 2
 

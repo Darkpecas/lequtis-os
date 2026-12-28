@@ -114,9 +114,27 @@ O_EXCL JSON report to `reviews/<utc-date>.json` in the state dir (a second same-
 report_sha256}. The report never carries memory content, task payloads or goal arguments
 (DESIGN §5.4a). A review changes no row in `agenda`, `tasks`, `executions` or `memory`.
 Scheduling the nightly run is host setup, not kernel code. See docs/system7_notes.md.
+## Outbox (system 8b, additive table, revision unchanged)
+An external action is an `ACTIONS` entry carrying `"external": True`; it is at least Amber,
+and the shipped registry has none. At claim of an approved external goal `run_once` writes
+one `outbox` row `pending` (idempotency key = the execution's correlation id, payload = the
+sealed args JSON) in the same transaction as `approval.consumed`, and never calls an adapter.
+`python3 core/operator_tool.py deliver <outbox_id>` (or `operator_tool.deliver(id)`) is the
+only code that calls an adapter registered in `lequtis.OUTBOX_ADAPTERS[action]`. It commits
+`attempt_recorded` (attempts + 1) before calling the adapter, then stores the receipt and
+appends `outbox.delivered` in one transaction. A second `deliver` of an `attempt_recorded` row
+reconciles from the provider's signed ledger (`LEQUTIS_PROVIDER_LEDGER`,
+`LEQUTIS_PROVIDER_KEY_FILE`), resends once with the same key only when the ledger clearly has
+no entry, and refuses `delivery_in_doubt` when the ledger or key is missing or badly signed.
+Refusals: `unknown_outbox_row`, `already_delivered`, `no_approval`, `no_adapter`. A row still
+`pending` at the next approved external claim or at `review.closed` gets one `outbox.gap` and
+is never auto-resent; `review` lists pending rows as `outbox_gap` items. `verify` reads the
+provider ledger, never the outbox, and fails `receipt_unconfirmed` when a stored or recorded
+receipt is not confirmed by a validly signed ledger entry. No adapter or external action ships.
+See docs/system8b_notes.md (DESIGN §5.5, §5.5a).
 ## Run it
 
-    python3 -m unittest discover -s tests -v          # 156 tests, from the repository root
+    python3 -m unittest discover -s tests -v          # 170 tests, from the repository root
     export LEQUTIS_STATE="$HOME/lequtis-demo"
     python3 core/lequtis.py init
     python3 core/lequtis.py goal "remember: the sky is blue"
@@ -126,6 +144,7 @@ Scheduling the nightly run is host setup, not kernel code. See docs/system7_note
     python3 core/lequtis.py review                    # nightly review: report + review.closed
     python3 core/lequtis.py reanchor --operator --reason 'why'   # heal anchor lag; operator decision recorded
     python3 core/lequtis.py recover                  # close runs whose worker died
+    python3 core/operator_tool.py deliver <outbox_id>  # send one pending external outbox row (needs a registered adapter)
 
 Environment: `LEQUTIS_STATE` (default `~/.lequtis`); SQLite database `lequtis.db`,
 artifacts in `artifacts/`. Schema revision `lequtis-os-kernel-5.7`. A `lequtis-os-kernel-5.6`
@@ -158,6 +177,7 @@ the 5.7 schema.
 | Recovery | single-transaction state+events, anchor lag vs tamper, operator-gated re-anchor, pid-start liveness, attempt cap over crashes/rejections/errors (v5.4.2) | built |
 | Backup / restore | `backup --to <dir>`, `restore --from <dir> --to <newdir>`; SQLite online backup API, anchor copied byte for byte, manifest with hashes, copy verified against its own anchor before success; neither appends an event; see docs/system8a_notes.md (DESIGN §5.3, §5.3a) | built (system 8a, awaiting Q review) |
 | Review | `review`: counts events over the range after the last `review.closed`, lists open items (ids and kinds only), writes `reviews/<utc-date>.json` 0600 O_EXCL, appends `review.closed`; no schema change; see docs/system7_notes.md (DESIGN §5.4, §5.4a) | built (system 7, awaiting Q review) |
+| Outbox | external actions at least Amber, none shipped; claim writes a `pending` outbox row and never sends; `operator_tool.py deliver <outbox_id>` sends once via a registered adapter with `attempt_recorded` first, ledger reconciliation, one resend, `delivery_in_doubt`; gaps at next external claim or `review.closed`; `verify` confirms receipts against the provider's signed ledger; see docs/system8b_notes.md (DESIGN §5.5, §5.5a) | built (system 8b, awaiting Q review) |
 
 v5.6 adds the approval gate and the additive schema migration; see docs/system4_notes.md. v5.4 also checks worker pid start time against pid reuse. v5.4.2 counts every failed attempt (crashed, rejected, unsupported, error) and parks a goal after 3, and `init` refuses to relabel a mismatched schema revision. v5.5 adds the action registry, two new actions and one read-only sense; each criterion is deterministic and computed by the separate verifier.
 
