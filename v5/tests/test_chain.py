@@ -172,6 +172,91 @@ class ChainTests(unittest.TestCase):
         p = subprocess.run([sys.executable, str(ROOT / "core" / "lequtis.py"), "verify"], env=env, capture_output=True, text=True)
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
 
+    def test_anchor_lag_is_reported_and_reanchor_heals(self):
+        lequtis.init()
+        lequtis.add_goal("remember: one")
+        lequtis.run_once()
+        full = lequtis.verify_chain()
+        self.assertTrue(full["ok"])
+        # Simulate a crash after commit but before the anchor file was written.
+        lequtis._write_anchor(full["events"] - 2, json.loads(lequtis.anchor_path().read_text())["tip"])
+        with lequtis.connect() as db:
+            prev = db.execute("SELECT event_hash FROM events WHERE seq=?", (full["events"] - 2,)).fetchone()[0]
+        lequtis._write_anchor(full["events"] - 2, prev)
+        v = lequtis.verify_chain()
+        self.assertFalse(v["ok"])
+        self.assertEqual(v["reason"], "anchor_behind")
+        r = lequtis.reanchor()
+        self.assertTrue(r["ok"])
+        self.assertEqual(r["reason"], "reanchored")
+        self.assertTrue(lequtis.verify_chain()["ok"])
+        self.assertEqual(lequtis.reanchor()["reason"], "already_anchored")
+
+    def test_reanchor_refuses_tampered_chain_and_foreign_anchor(self):
+        lequtis.init()
+        lequtis.add_goal("remember: one")
+        lequtis.run_once()
+        anchor = json.loads(lequtis.anchor_path().read_text())
+        # Anchor pointing at a tip that is not a prefix of the chain.
+        lequtis._write_anchor(anchor["events"], "f" * 64)
+        self.assertEqual(lequtis.reanchor()["reason"], "anchor_not_a_prefix")
+        lequtis._write_anchor(anchor["events"], anchor["tip"])
+        with lequtis.connect() as db:
+            db.execute("UPDATE events SET payload='{}' WHERE seq=2")
+        self.assertEqual(lequtis.reanchor()["reason"], "hash_mismatch")
+
+    def test_missing_anchor_is_not_reset_to_genesis(self):
+        lequtis.init()
+        lequtis.add_goal("remember: one")
+        lequtis.run_once()
+        lequtis.anchor_path().unlink()
+        lequtis.init()
+        self.assertFalse(lequtis.anchor_path().exists())
+        self.assertEqual(lequtis.verify_chain()["reason"], "anchor_missing")
+
+    def test_recover_closes_dead_running_execution(self):
+        lequtis.init()
+        lequtis.add_goal("remember: one")
+        with lequtis.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            g = db.execute("SELECT * FROM agenda WHERE status='open'").fetchone()
+            ts = lequtis.now()
+            db.execute("INSERT INTO tasks(id,agenda_id,idempotency_key,title,action,status,payload,created,updated) VALUES ('t','?','k','remember: one','remember','running','{}',?,?)".replace("'?'", "?"), (g["id"], ts, ts))
+            db.execute("INSERT INTO executions(id,task_id,agenda_id,correlation_id,status,criterion_sha256,worker_pid,started) VALUES ('e','t',?,'c','running','x',999999,?)", (g["id"], ts))
+            db.execute("INSERT INTO memory_staging(id,execution_id,idempotency_key,kind,content,created) VALUES ('m','e','memory:c','semantic','one',?)", (ts,))
+            db.execute("UPDATE agenda SET status='running' WHERE id=?", (g["id"],))
+            db.execute("COMMIT")
+        r = lequtis.recover()
+        self.assertEqual(r["recovered"], ["c"])
+        with lequtis.connect() as db:
+            self.assertEqual(db.execute("SELECT status, reason FROM executions WHERE id='e'").fetchone()[:], ("failed", "crashed"))
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM memory_staging").fetchone()[0], 0)
+            self.assertEqual(db.execute("SELECT status FROM agenda").fetchone()[0], "open")
+        types = [row[0] for row in lequtis.connect().execute("SELECT event_type FROM events ORDER BY seq")]
+        self.assertIn("execution.recovered", types)
+
+    def test_state_and_audit_commit_together(self):
+        lequtis.init()
+        lequtis.add_goal("remember: one")
+        real = lequtis._append_event
+
+        def boom(db, etype, payload):
+            if etype == "audit.closed":
+                raise RuntimeError("simulated crash before commit")
+            return real(db, etype, payload)
+
+        with mock.patch.object(lequtis, "_append_event", side_effect=boom):
+            with self.assertRaises(RuntimeError):
+                lequtis.run_once()
+        with lequtis.connect() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM memory").fetchone()[0], 0)
+            self.assertEqual(db.execute("SELECT status FROM executions").fetchone()[0], "running")
+        # A later run recovers the dead execution (same pid is alive, so simulate death)
+        with lequtis.connect() as db:
+            db.execute("UPDATE executions SET worker_pid=999999")
+        self.assertEqual(len(lequtis.recover()["recovered"]), 1)
+        self.assertTrue(lequtis.verify_chain()["ok"])
+
 
 if __name__ == "__main__":
     unittest.main()

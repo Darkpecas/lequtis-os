@@ -1,17 +1,17 @@
 #!/usr/bin/env python3
-"""LeQutis v5 skeleton: one spine, one chain.
+"""LeQutis v5.3 skeleton: one spine, one chain, crash-consistent audit.
 
 GOAL -> TASK -> EXECUTION -> STATE -> AUDIT in a single code path (run_once).
 Stdlib only. SQLite, hash-chained event ledger with an out-of-database anchor,
 and a separate-process verifier that checks a sealed criterion.
 
-Defects fixed after The Oracle's falsification pass (28 Dec 2026):
-  1. memory is written only after the verifier accepts (staging table in between);
-  2. the acceptance criterion is sealed at claim time (hash in the execution row
-     and in a chained event) so editing the task payload no longer passes;
-  3. an unsupported goal is parked instead of blocking the head of the queue;
-  4. the chain tip is anchored in a file outside the database, so truncation fails;
-  5. status() on a missing state directory creates nothing.
+Systems so far:
+  v5.1  staging memory, sealed criterion, parked goals, chain anchor, read-only status
+  v5.2  verifier stdout cross-checked against the verifier's own observation row
+  v5.3  recovery: state and events commit in one transaction; the anchor file is
+        written after commit and lag is reported as `anchor_behind`, not tampering;
+        `reanchor` heals only from a valid prefix; `recover` closes runs whose worker
+        process is dead. See THREAT_MODEL.md for what this does and does not defend.
 """
 from __future__ import annotations
 
@@ -25,7 +25,7 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
-SCHEMA_REVISION = "lequtis-os-kernel-5.2"
+SCHEMA_REVISION = "lequtis-os-kernel-5.3"
 GENESIS = "0" * 64
 EVIDENCE_LABEL = "LOCAL PROOF, NOT LIVE VPS VERIFIED"
 HERE = Path(__file__).resolve().parent
@@ -84,7 +84,8 @@ CREATE TABLE IF NOT EXISTS executions (
     id TEXT PRIMARY KEY, task_id TEXT NOT NULL REFERENCES tasks(id),
     agenda_id TEXT NOT NULL REFERENCES agenda(id), correlation_id TEXT UNIQUE NOT NULL,
     status TEXT NOT NULL, artifact_relpath TEXT, verifier_challenge TEXT,
-    criterion_sha256 TEXT, verdict TEXT, reason TEXT, started TEXT NOT NULL, finished TEXT);
+    criterion_sha256 TEXT, worker_pid INTEGER, verdict TEXT, reason TEXT,
+    started TEXT NOT NULL, finished TEXT);
 CREATE TABLE IF NOT EXISTS memory_staging (
     id TEXT PRIMARY KEY, execution_id TEXT NOT NULL, idempotency_key TEXT NOT NULL,
     kind TEXT NOT NULL, content TEXT NOT NULL, created TEXT NOT NULL);
@@ -116,6 +117,14 @@ def _read_anchor() -> dict | None:
         return None
 
 
+def _sync_anchor() -> None:
+    """Write the anchor to match the committed chain. Called only after our own commit."""
+    with connect() as db:
+        row = db.execute("SELECT event_hash FROM events ORDER BY seq DESC LIMIT 1").fetchone()
+        count = db.execute("SELECT COUNT(*) FROM events").fetchone()[0]
+    _write_anchor(count, row["event_hash"] if row else GENESIS)
+
+
 def init() -> dict:
     with connect() as db:
         names = {r["name"] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
@@ -127,26 +136,55 @@ def init() -> dict:
         db.execute("BEGIN IMMEDIATE")
         db.execute("INSERT OR IGNORE INTO identity(key,value) VALUES('schema_revision',?)", (SCHEMA_REVISION,))
         db.execute("COMMIT")
-    if not anchor_path().exists():
+        count = db.execute("SELECT COUNT(*) FROM events").fetchone()[0]
+    # Never re-create a missing anchor over an existing chain: that would reset trust to genesis.
+    if count == 0 and not anchor_path().exists():
         _write_anchor(0, GENESIS)
     return {"ok": True, "schema": SCHEMA_REVISION, "db": str(db_path())}
+
+
+def _append_event(db: sqlite3.Connection, etype: str, payload: dict) -> int:
+    """Append one event inside the caller's open transaction."""
+    row = db.execute("SELECT event_hash FROM events ORDER BY seq DESC LIMIT 1").fetchone()
+    prev = row["event_hash"] if row else GENESIS
+    eid, ts = str(uuid.uuid4()), now()
+    body = canonical({"event_id": eid, "ts": ts, "event_type": etype, "payload": payload})
+    h = hashlib.sha256((prev + body).encode()).hexdigest()
+    cur = db.execute(
+        "INSERT INTO events(event_id,ts,event_type,payload,previous_hash,event_hash) VALUES (?,?,?,?,?,?)",
+        (eid, ts, etype, json.dumps(payload, sort_keys=True), prev, h))
+    return cur.lastrowid
 
 
 def event(etype: str, payload: dict) -> int:
     with connect() as db:
         db.execute("BEGIN IMMEDIATE")
-        row = db.execute("SELECT event_hash FROM events ORDER BY seq DESC LIMIT 1").fetchone()
-        prev = row["event_hash"] if row else GENESIS
-        eid, ts = str(uuid.uuid4()), now()
-        body = canonical({"event_id": eid, "ts": ts, "event_type": etype, "payload": payload})
-        h = hashlib.sha256((prev + body).encode()).hexdigest()
-        cur = db.execute(
-            "INSERT INTO events(event_id,ts,event_type,payload,previous_hash,event_hash) VALUES (?,?,?,?,?,?)",
-            (eid, ts, etype, json.dumps(payload, sort_keys=True), prev, h))
-        count = db.execute("SELECT COUNT(*) FROM events").fetchone()[0]
+        seq = _append_event(db, etype, payload)
         db.execute("COMMIT")
-    _write_anchor(count, h)
-    return cur.lastrowid
+    _sync_anchor()
+    return seq
+
+
+def _chain_check(rows) -> tuple[str | None, int | None]:
+    prev = GENESIS
+    for r in rows:
+        body = canonical({"event_id": r["event_id"], "ts": r["ts"], "event_type": r["event_type"],
+                          "payload": json.loads(r["payload"])})
+        h = hashlib.sha256((prev + body).encode()).hexdigest()
+        if r["previous_hash"] != prev or r["event_hash"] != h:
+            return None, r["seq"]
+        prev = h
+    return prev, None
+
+
+def _anchor_relation(rows, anchor: dict) -> str:
+    n = anchor.get("events")
+    if not isinstance(n, int) or n < 0 or n > len(rows):
+        return "anchor_mismatch"
+    prefix_tip = GENESIS if n == 0 else rows[n - 1]["event_hash"]
+    if anchor.get("tip") != prefix_tip:
+        return "anchor_mismatch"
+    return "ok" if n == len(rows) else "anchor_behind"
 
 
 def verify_chain() -> dict:
@@ -154,21 +192,38 @@ def verify_chain() -> dict:
         return {"ok": False, "reason": "no_database", "events": 0}
     with connect() as db:
         rows = db.execute("SELECT * FROM events ORDER BY seq").fetchall()
-    prev = GENESIS
-    for r in rows:
-        body = canonical({"event_id": r["event_id"], "ts": r["ts"], "event_type": r["event_type"],
-                          "payload": json.loads(r["payload"])})
-        h = hashlib.sha256((prev + body).encode()).hexdigest()
-        if r["previous_hash"] != prev or r["event_hash"] != h:
-            return {"ok": False, "events": len(rows), "broken_at": r["seq"], "reason": "hash_mismatch"}
-        prev = h
+    tip, broken = _chain_check(rows)
+    if broken is not None:
+        return {"ok": False, "events": len(rows), "broken_at": broken, "reason": "hash_mismatch"}
     anchor = _read_anchor()
     if anchor is None:
-        return {"ok": False, "events": len(rows), "tip": prev, "reason": "anchor_missing"}
-    if anchor.get("events") != len(rows) or anchor.get("tip") != prev:
-        return {"ok": False, "events": len(rows), "tip": prev, "reason": "anchor_mismatch",
-                "anchor_events": anchor.get("events")}
-    return {"ok": True, "events": len(rows), "tip": prev}
+        return {"ok": False, "events": len(rows), "tip": tip, "reason": "anchor_missing"}
+    rel = _anchor_relation(rows, anchor)
+    if rel == "ok":
+        return {"ok": True, "events": len(rows), "tip": tip}
+    return {"ok": False, "events": len(rows), "tip": tip, "reason": rel, "anchor_events": anchor.get("events")}
+
+
+def reanchor() -> dict:
+    """Idempotent repair for a crashed anchor write. Accepts only a chain that is
+    internally valid AND extends the existing anchor (the anchor is a strict prefix)."""
+    if not db_path().exists():
+        return {"ok": False, "reason": "no_database"}
+    with connect() as db:
+        rows = db.execute("SELECT * FROM events ORDER BY seq").fetchall()
+    tip, broken = _chain_check(rows)
+    if broken is not None:
+        return {"ok": False, "reason": "hash_mismatch", "broken_at": broken}
+    anchor = _read_anchor()
+    if anchor is None:
+        return {"ok": False, "reason": "anchor_missing_requires_operator"}
+    rel = _anchor_relation(rows, anchor)
+    if rel == "anchor_mismatch":
+        return {"ok": False, "reason": "anchor_not_a_prefix", "anchor_events": anchor.get("events")}
+    if rel == "ok":
+        return {"ok": True, "reason": "already_anchored", "events": len(rows), "tip": tip}
+    _write_anchor(len(rows), tip)
+    return {"ok": True, "reason": "reanchored", "events": len(rows), "tip": tip, "from_events": anchor.get("events")}
 
 
 def add_goal(title: str, key: str | None = None) -> dict:
@@ -186,8 +241,9 @@ def add_goal(title: str, key: str | None = None) -> dict:
         gid, ts = str(uuid.uuid4()), now()
         db.execute("INSERT INTO agenda(id,title,status,idempotency_key,created,updated) VALUES (?,?,?,?,?,?)",
                    (gid, title, "open", key, ts, ts))
+        _append_event(db, "goal.created", {"agenda_id": gid, "title": title, "key": key})
         db.execute("COMMIT")
-    event("goal.created", {"agenda_id": gid, "title": title, "key": key})
+    _sync_anchor()
     return {"status": "created", "id": gid, "title": title}
 
 
@@ -197,11 +253,50 @@ def _parse_action(title: str) -> tuple[str, str]:
     return "unsupported", title
 
 
+def _pid_alive(pid) -> bool:
+    if not pid:
+        return False
+    try:
+        os.kill(int(pid), 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+
+
+def recover() -> dict:
+    """Close executions whose worker process is gone: staging is discarded, the
+    execution and task become failed('crashed'), the goal returns to open, and an
+    `execution.recovered` event is chained in the same transaction."""
+    init()
+    recovered = []
+    with connect() as db:
+        db.execute("BEGIN IMMEDIATE")
+        rows = db.execute("SELECT * FROM executions WHERE status='running'").fetchall()
+        ts = now()
+        for ex in rows:
+            if _pid_alive(ex["worker_pid"]):
+                continue
+            db.execute("DELETE FROM memory_staging WHERE execution_id=?", (ex["id"],))
+            db.execute("UPDATE executions SET status='failed', reason='crashed', finished=? WHERE id=?", (ts, ex["id"]))
+            db.execute("UPDATE tasks SET status='failed', error='crashed', updated=? WHERE id=?", (ts, ex["task_id"]))
+            db.execute("UPDATE agenda SET status='open', updated=? WHERE id=? AND status='running'", (ts, ex["agenda_id"]))
+            _append_event(db, "execution.recovered", {"execution_id": ex["id"], "task_id": ex["task_id"],
+                                                      "agenda_id": ex["agenda_id"], "correlation_id": ex["correlation_id"]})
+            recovered.append(ex["correlation_id"])
+        db.execute("COMMIT")
+    if recovered:
+        _sync_anchor()
+    return {"recovered": recovered}
+
+
 def run_once() -> dict:
     """The one spine. Claims the next open goal, writes task and execution rows,
     seals the criterion, acts into staging, verifies in a separate process, and
-    promotes state only on acceptance."""
+    promotes state only on acceptance. State and audit events share one transaction."""
     init()
+    recover()
     corr = str(uuid.uuid4())
     with connect() as db:
         db.execute("BEGIN IMMEDIATE")
@@ -217,14 +312,15 @@ def run_once() -> dict:
         csha = seal(accept)
         db.execute("INSERT INTO tasks(id,agenda_id,idempotency_key,title,action,status,payload,created,updated) VALUES (?,?,?,?,?,?,?,?,?)",
                    (task_id, g["id"], tkey, g["title"], action, "running", json.dumps(payload, sort_keys=True), ts, ts))
-        db.execute("INSERT INTO executions(id,task_id,agenda_id,correlation_id,status,criterion_sha256,started) VALUES (?,?,?,?,?,?,?)",
-                   (exec_id, task_id, g["id"], corr, "running", csha, ts))
+        db.execute("INSERT INTO executions(id,task_id,agenda_id,correlation_id,status,criterion_sha256,worker_pid,started) VALUES (?,?,?,?,?,?,?,?)",
+                   (exec_id, task_id, g["id"], corr, "running", csha, os.getpid(), ts))
         db.execute("UPDATE agenda SET status='running', updated=? WHERE id=?", (ts, g["id"]))
+        _append_event(db, "goal.claimed", {"agenda_id": g["id"], "correlation_id": corr, "execution_id": exec_id})
+        _append_event(db, "criterion.sealed", {"execution_id": exec_id, "correlation_id": corr, "criterion_sha256": csha})
+        _append_event(db, "task.created", {"task_id": task_id, "action": action, "correlation_id": corr})
+        _append_event(db, "execution.started", {"execution_id": exec_id, "task_id": task_id, "correlation_id": corr})
         db.execute("COMMIT")
-    event("goal.claimed", {"agenda_id": g["id"], "correlation_id": corr, "execution_id": exec_id})
-    event("criterion.sealed", {"execution_id": exec_id, "correlation_id": corr, "criterion_sha256": csha})
-    event("task.created", {"task_id": task_id, "action": action, "correlation_id": corr})
-    event("execution.started", {"execution_id": exec_id, "task_id": task_id, "correlation_id": corr})
+    _sync_anchor()
 
     def fail(reason: str, park: bool = False) -> dict:
         ts = now()
@@ -234,9 +330,10 @@ def run_once() -> dict:
             db.execute("UPDATE executions SET status='failed', reason=?, finished=? WHERE id=?", (reason, ts, exec_id))
             db.execute("UPDATE tasks SET status='failed', error=?, updated=? WHERE id=?", (reason, ts, task_id))
             db.execute("UPDATE agenda SET status=?, updated=? WHERE id=?", ("parked" if park else "open", ts, g["id"]))
+            _append_event(db, "execution.failed", {"execution_id": exec_id, "reason": reason, "correlation_id": corr,
+                                                   "goal_status": "parked" if park else "open"})
             db.execute("COMMIT")
-        event("execution.failed", {"execution_id": exec_id, "reason": reason, "correlation_id": corr,
-                                   "goal_status": "parked" if park else "open"})
+        _sync_anchor()
         return {"status": "failed", "reason": reason, "agenda_id": g["id"], "correlation_id": corr,
                 "evidence_label": EVIDENCE_LABEL}
 
@@ -249,8 +346,9 @@ def run_once() -> dict:
             db.execute("BEGIN IMMEDIATE")
             db.execute("INSERT INTO memory_staging(id,execution_id,idempotency_key,kind,content,created) VALUES (?,?,?,?,?,?)",
                        (memory_id, exec_id, "memory:" + corr, "semantic", text, ts))
+            _append_event(db, "execution.acted", {"execution_id": exec_id, "staged_memory_id": memory_id, "correlation_id": corr})
             db.execute("COMMIT")
-        event("execution.acted", {"execution_id": exec_id, "staged_memory_id": memory_id, "correlation_id": corr})
+        _sync_anchor()
         root = artifact_root()
         root.mkdir(parents=True, exist_ok=True)
         rel = corr + ".json"
@@ -271,11 +369,13 @@ def run_once() -> dict:
     if verdict.get("verdict") != "accepted":
         return fail("verifier_rejected:" + str(verdict.get("reason")))
     ts = now()
-    with connect() as db:
+    db = connect()
+    try:
         db.execute("BEGIN IMMEDIATE")
         st = db.execute("SELECT * FROM memory_staging WHERE execution_id=?", (exec_id,)).fetchall()
         if len(st) != 1:
             db.execute("ROLLBACK")
+            db.close()
             return fail("staging_row_count")
         db.execute("INSERT INTO memory(id,idempotency_key,kind,content,created,updated) VALUES (?,?,?,?,?,?)",
                    (st[0]["id"], st[0]["idempotency_key"], st[0]["kind"], st[0]["content"], st[0]["created"], ts))
@@ -284,10 +384,18 @@ def run_once() -> dict:
         db.execute("UPDATE tasks SET status='completed', result=?, updated=? WHERE id=?",
                    (json.dumps({"memory_id": memory_id, "content": text}, sort_keys=True), ts, task_id))
         db.execute("UPDATE agenda SET status='complete', updated=? WHERE id=?", (ts, g["id"]))
+        _append_event(db, "execution.verified", {"execution_id": exec_id, "verdict": "accepted", "verifier_pid": verdict.get("verifier_pid"), "correlation_id": corr})
+        _append_event(db, "state.updated", {"agenda_id": g["id"], "task_id": task_id, "memory_id": memory_id, "correlation_id": corr})
+        _append_event(db, "audit.closed", {"correlation_id": corr, "agenda_id": g["id"], "task_id": task_id})
         db.execute("COMMIT")
-    event("execution.verified", {"execution_id": exec_id, "verdict": "accepted", "verifier_pid": verdict.get("verifier_pid"), "correlation_id": corr})
-    event("state.updated", {"agenda_id": g["id"], "task_id": task_id, "memory_id": memory_id, "correlation_id": corr})
-    event("audit.closed", {"correlation_id": corr, "agenda_id": g["id"], "chain_ok": verify_chain()["ok"]})
+    except Exception:
+        try:
+            db.execute("ROLLBACK")
+        finally:
+            db.close()
+        raise
+    db.close()
+    _sync_anchor()
     return {"status": "succeeded", "agenda_id": g["id"], "task_id": task_id, "execution_id": exec_id,
             "correlation_id": corr, "memory_id": memory_id, "evidence_label": EVIDENCE_LABEL}
 
@@ -340,8 +448,14 @@ def main(argv: list[str]) -> int:
         r = verify_chain()
         print(json.dumps(r, indent=2))
         return 0 if r["ok"] else 1
+    elif cmd == "reanchor":
+        r = reanchor()
+        print(json.dumps(r, indent=2))
+        return 0 if r["ok"] else 1
+    elif cmd == "recover":
+        print(json.dumps(recover(), indent=2))
     else:
-        print("usage: lequtis.py init | goal <title> | run-once | status | verify", file=sys.stderr)
+        print("usage: lequtis.py init | goal <title> | run-once | status | verify | reanchor | recover", file=sys.stderr)
         return 2
     return 0
 
