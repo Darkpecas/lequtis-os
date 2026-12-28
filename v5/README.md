@@ -1,0 +1,61 @@
+# LeQutis v5.2 — skeleton
+
+Built like a human: skeleton first, then systems added one at a time.
+This is the skeleton only. Each later system plugs into it without changing the spine.
+
+## The spine (one path, one chain)
+
+    GOAL -> TASK -> EXECUTION -> STATE -> AUDIT
+
+`run_once()` is the only way work happens:
+
+1. **Goal** — claims the oldest `open` row in `agenda`.
+2. **Task** — writes a `tasks` row whose payload fixes the acceptance criterion *before* any work.
+3. **Execution** — writes an `executions` row with a fresh `correlation_id`, performs the one
+   supported action, writes an artifact (`O_CREAT|O_EXCL|O_NOFOLLOW`, mode 0600) and a one-time
+   verifier challenge.
+4. **State** — a separate process (`core/verifier_main.py`) checks the criterion against the
+   artifact and the staged memory row (`memory_staging`). The criterion is sealed at claim time
+   (SHA-256 in the execution row and in a chained event), so editing the task payload fails.
+   The verifier never reads the worker's self-report, and the parent cross-checks the verifier's
+   stdout against the verifier's own `verifier_observations` row before accepting it. Memory is written only on `accepted`:
+   execution `succeeded`, task `completed`, goal `complete`. On rejection the staged row is
+   deleted, nothing reaches memory, and the goal returns to `open`.
+5. **Audit** — every step appends to a SHA-256 hash-chained `events` table
+   (`goal.created`, `goal.claimed`, `task.created`, `execution.started`, `execution.acted`,
+   `execution.verified`, `state.updated`, `audit.closed`, or `execution.failed`), plus `criterion.sealed` at claim time.
+   The chain tip is also anchored in `anchor.json` outside the database, so truncation fails `verify`.
+
+## Supported action (skeleton scope)
+
+- `remember: <text>` — writes one memory row and an artifact, verified by `memory_equals`.
+- Anything else fails closed and is **parked**: task `failed`, execution `failed`, goal `parked`,
+  no memory row, and the next open goal runs (no head-of-line blocking).
+
+## Run it
+
+    cd /workspace/lequtis_v5
+    python3 -m unittest discover -s tests -v          # 12 tests
+    export LEQUTIS_STATE=/tmp/lequtis-demo
+    python3 core/lequtis.py init
+    python3 core/lequtis.py goal "remember: the sky is blue"
+    python3 core/lequtis.py run-once                  # exit 0 on succeeded/idle, 1 on failed
+    python3 core/lequtis.py status
+    python3 core/lequtis.py verify
+
+Environment: `LEQUTIS_STATE` (default `~/.lequtis`); SQLite database `lequtis.db`,
+artifacts in `artifacts/`. Schema revision `lequtis-os-kernel-5.2`.
+
+`status` on a state directory that does not exist creates nothing. Python 3 stdlib only.
+
+## What is deliberately not here yet (the systems to add)
+
+| System | What it adds | State |
+|---|---|---|
+| Senses / intake | more actions beyond `remember:` | not built |
+| Approval gate | Amber/Red classification before any external act | not built |
+| Gate trust fixes | fail-closed PR gate, reviewer-author check | not built |
+| Recovery | crash recovery for rows left `running`, backup/restore | not built |
+| Review | nightly self-review over `events` | not built |
+
+Evidence label on every result: `LOCAL PROOF, NOT LIVE VPS VERIFIED`.

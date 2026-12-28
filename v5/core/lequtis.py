@@ -1,0 +1,350 @@
+#!/usr/bin/env python3
+"""LeQutis v5 skeleton: one spine, one chain.
+
+GOAL -> TASK -> EXECUTION -> STATE -> AUDIT in a single code path (run_once).
+Stdlib only. SQLite, hash-chained event ledger with an out-of-database anchor,
+and a separate-process verifier that checks a sealed criterion.
+
+Defects fixed after The Oracle's falsification pass (28 Dec 2026):
+  1. memory is written only after the verifier accepts (staging table in between);
+  2. the acceptance criterion is sealed at claim time (hash in the execution row
+     and in a chained event) so editing the task payload no longer passes;
+  3. an unsupported goal is parked instead of blocking the head of the queue;
+  4. the chain tip is anchored in a file outside the database, so truncation fails;
+  5. status() on a missing state directory creates nothing.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import sqlite3
+import subprocess
+import sys
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+
+SCHEMA_REVISION = "lequtis-os-kernel-5.2"
+GENESIS = "0" * 64
+EVIDENCE_LABEL = "LOCAL PROOF, NOT LIVE VPS VERIFIED"
+HERE = Path(__file__).resolve().parent
+VERIFIER = HERE / "verifier_main.py"
+
+
+def state_dir() -> Path:
+    root = os.environ.get("LEQUTIS_STATE") or str(Path.home() / ".lequtis")
+    return Path(root)
+
+
+def db_path() -> Path:
+    return state_dir() / "lequtis.db"
+
+
+def anchor_path() -> Path:
+    return state_dir() / "anchor.json"
+
+
+def artifact_root() -> Path:
+    return state_dir() / "artifacts"
+
+
+def now() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+
+def canonical(obj) -> str:
+    return json.dumps(obj, sort_keys=True, separators=(",", ":"))
+
+
+def seal(accept: dict) -> str:
+    return hashlib.sha256(canonical(accept).encode()).hexdigest()
+
+
+def connect() -> sqlite3.Connection:
+    state_dir().mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(db_path()), isolation_level=None, timeout=30)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode = WAL")
+    conn.execute("PRAGMA synchronous = FULL")
+    return conn
+
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS identity (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS agenda (
+    id TEXT PRIMARY KEY, title TEXT NOT NULL, status TEXT NOT NULL,
+    idempotency_key TEXT UNIQUE, created TEXT NOT NULL, updated TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS tasks (
+    id TEXT PRIMARY KEY, agenda_id TEXT NOT NULL REFERENCES agenda(id),
+    idempotency_key TEXT UNIQUE NOT NULL, title TEXT NOT NULL, action TEXT NOT NULL,
+    status TEXT NOT NULL, payload TEXT NOT NULL, result TEXT, error TEXT,
+    created TEXT NOT NULL, updated TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS executions (
+    id TEXT PRIMARY KEY, task_id TEXT NOT NULL REFERENCES tasks(id),
+    agenda_id TEXT NOT NULL REFERENCES agenda(id), correlation_id TEXT UNIQUE NOT NULL,
+    status TEXT NOT NULL, artifact_relpath TEXT, verifier_challenge TEXT,
+    criterion_sha256 TEXT, verdict TEXT, reason TEXT, started TEXT NOT NULL, finished TEXT);
+CREATE TABLE IF NOT EXISTS memory_staging (
+    id TEXT PRIMARY KEY, execution_id TEXT NOT NULL, idempotency_key TEXT NOT NULL,
+    kind TEXT NOT NULL, content TEXT NOT NULL, created TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS verifier_observations (
+    id TEXT PRIMARY KEY, execution_id TEXT NOT NULL, correlation_id TEXT,
+    artifact_sha256 TEXT, verdict TEXT NOT NULL, reason TEXT NOT NULL,
+    verifier_pid INTEGER NOT NULL, worker_self_report_consulted INTEGER NOT NULL DEFAULT 0,
+    created TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS memory (
+    id TEXT PRIMARY KEY, idempotency_key TEXT UNIQUE, kind TEXT NOT NULL,
+    content TEXT NOT NULL, created TEXT NOT NULL, updated TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS events (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT, event_id TEXT UNIQUE NOT NULL,
+    ts TEXT NOT NULL, event_type TEXT NOT NULL, payload TEXT NOT NULL,
+    previous_hash TEXT NOT NULL, event_hash TEXT NOT NULL);
+"""
+
+
+def _write_anchor(count: int, tip: str) -> None:
+    tmp = anchor_path().with_suffix(".tmp")
+    tmp.write_text(json.dumps({"events": count, "tip": tip}, sort_keys=True) + "\n")
+    os.replace(tmp, anchor_path())
+
+
+def _read_anchor() -> dict | None:
+    try:
+        return json.loads(anchor_path().read_text())
+    except (FileNotFoundError, json.JSONDecodeError):
+        return None
+
+
+def init() -> dict:
+    with connect() as db:
+        names = {r["name"] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+        if "identity" in names:
+            rev = db.execute("SELECT value FROM identity WHERE key='schema_revision'").fetchone()
+            if rev and rev["value"] != SCHEMA_REVISION:
+                raise SystemExit(f"schema guard: database is {rev['value']}, not {SCHEMA_REVISION}")
+        db.executescript(SCHEMA)
+        db.execute("BEGIN IMMEDIATE")
+        db.execute("INSERT OR IGNORE INTO identity(key,value) VALUES('schema_revision',?)", (SCHEMA_REVISION,))
+        db.execute("COMMIT")
+    if not anchor_path().exists():
+        _write_anchor(0, GENESIS)
+    return {"ok": True, "schema": SCHEMA_REVISION, "db": str(db_path())}
+
+
+def event(etype: str, payload: dict) -> int:
+    with connect() as db:
+        db.execute("BEGIN IMMEDIATE")
+        row = db.execute("SELECT event_hash FROM events ORDER BY seq DESC LIMIT 1").fetchone()
+        prev = row["event_hash"] if row else GENESIS
+        eid, ts = str(uuid.uuid4()), now()
+        body = canonical({"event_id": eid, "ts": ts, "event_type": etype, "payload": payload})
+        h = hashlib.sha256((prev + body).encode()).hexdigest()
+        cur = db.execute(
+            "INSERT INTO events(event_id,ts,event_type,payload,previous_hash,event_hash) VALUES (?,?,?,?,?,?)",
+            (eid, ts, etype, json.dumps(payload, sort_keys=True), prev, h))
+        count = db.execute("SELECT COUNT(*) FROM events").fetchone()[0]
+        db.execute("COMMIT")
+    _write_anchor(count, h)
+    return cur.lastrowid
+
+
+def verify_chain() -> dict:
+    if not db_path().exists():
+        return {"ok": False, "reason": "no_database", "events": 0}
+    with connect() as db:
+        rows = db.execute("SELECT * FROM events ORDER BY seq").fetchall()
+    prev = GENESIS
+    for r in rows:
+        body = canonical({"event_id": r["event_id"], "ts": r["ts"], "event_type": r["event_type"],
+                          "payload": json.loads(r["payload"])})
+        h = hashlib.sha256((prev + body).encode()).hexdigest()
+        if r["previous_hash"] != prev or r["event_hash"] != h:
+            return {"ok": False, "events": len(rows), "broken_at": r["seq"], "reason": "hash_mismatch"}
+        prev = h
+    anchor = _read_anchor()
+    if anchor is None:
+        return {"ok": False, "events": len(rows), "tip": prev, "reason": "anchor_missing"}
+    if anchor.get("events") != len(rows) or anchor.get("tip") != prev:
+        return {"ok": False, "events": len(rows), "tip": prev, "reason": "anchor_mismatch",
+                "anchor_events": anchor.get("events")}
+    return {"ok": True, "events": len(rows), "tip": prev}
+
+
+def add_goal(title: str, key: str | None = None) -> dict:
+    init()
+    title = title.strip()
+    if not title:
+        raise SystemExit("goal title is empty")
+    key = key or "goal:" + hashlib.sha256(title.encode()).hexdigest()[:16]
+    with connect() as db:
+        db.execute("BEGIN IMMEDIATE")
+        row = db.execute("SELECT * FROM agenda WHERE idempotency_key=?", (key,)).fetchone()
+        if row:
+            db.execute("COMMIT")
+            return {"status": "exists", "id": row["id"], "title": row["title"]}
+        gid, ts = str(uuid.uuid4()), now()
+        db.execute("INSERT INTO agenda(id,title,status,idempotency_key,created,updated) VALUES (?,?,?,?,?,?)",
+                   (gid, title, "open", key, ts, ts))
+        db.execute("COMMIT")
+    event("goal.created", {"agenda_id": gid, "title": title, "key": key})
+    return {"status": "created", "id": gid, "title": title}
+
+
+def _parse_action(title: str) -> tuple[str, str]:
+    if title.startswith("remember: ") and title[len("remember: "):].strip():
+        return "remember", title[len("remember: "):].strip()
+    return "unsupported", title
+
+
+def run_once() -> dict:
+    """The one spine. Claims the next open goal, writes task and execution rows,
+    seals the criterion, acts into staging, verifies in a separate process, and
+    promotes state only on acceptance."""
+    init()
+    corr = str(uuid.uuid4())
+    with connect() as db:
+        db.execute("BEGIN IMMEDIATE")
+        g = db.execute("SELECT * FROM agenda WHERE status='open' ORDER BY created, id LIMIT 1").fetchone()
+        if g is None:
+            db.execute("COMMIT")
+            return {"status": "idle", "evidence_label": EVIDENCE_LABEL}
+        action, text = _parse_action(g["title"])
+        task_id, exec_id, ts = str(uuid.uuid4()), str(uuid.uuid4()), now()
+        tkey = f"{g['id']}:attempt:{uuid.uuid4().hex[:8]}"
+        accept = {"type": "memory_equals", "text": text} if action == "remember" else {"type": "unsupported"}
+        payload = {"text": text, "accept": accept}
+        csha = seal(accept)
+        db.execute("INSERT INTO tasks(id,agenda_id,idempotency_key,title,action,status,payload,created,updated) VALUES (?,?,?,?,?,?,?,?,?)",
+                   (task_id, g["id"], tkey, g["title"], action, "running", json.dumps(payload, sort_keys=True), ts, ts))
+        db.execute("INSERT INTO executions(id,task_id,agenda_id,correlation_id,status,criterion_sha256,started) VALUES (?,?,?,?,?,?,?)",
+                   (exec_id, task_id, g["id"], corr, "running", csha, ts))
+        db.execute("UPDATE agenda SET status='running', updated=? WHERE id=?", (ts, g["id"]))
+        db.execute("COMMIT")
+    event("goal.claimed", {"agenda_id": g["id"], "correlation_id": corr, "execution_id": exec_id})
+    event("criterion.sealed", {"execution_id": exec_id, "correlation_id": corr, "criterion_sha256": csha})
+    event("task.created", {"task_id": task_id, "action": action, "correlation_id": corr})
+    event("execution.started", {"execution_id": exec_id, "task_id": task_id, "correlation_id": corr})
+
+    def fail(reason: str, park: bool = False) -> dict:
+        ts = now()
+        with connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("DELETE FROM memory_staging WHERE execution_id=?", (exec_id,))
+            db.execute("UPDATE executions SET status='failed', reason=?, finished=? WHERE id=?", (reason, ts, exec_id))
+            db.execute("UPDATE tasks SET status='failed', error=?, updated=? WHERE id=?", (reason, ts, task_id))
+            db.execute("UPDATE agenda SET status=?, updated=? WHERE id=?", ("parked" if park else "open", ts, g["id"]))
+            db.execute("COMMIT")
+        event("execution.failed", {"execution_id": exec_id, "reason": reason, "correlation_id": corr,
+                                   "goal_status": "parked" if park else "open"})
+        return {"status": "failed", "reason": reason, "agenda_id": g["id"], "correlation_id": corr,
+                "evidence_label": EVIDENCE_LABEL}
+
+    if action != "remember":
+        return fail("unsupported_action", park=True)
+    memory_id = str(uuid.uuid4())
+    ts = now()
+    try:
+        with connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("INSERT INTO memory_staging(id,execution_id,idempotency_key,kind,content,created) VALUES (?,?,?,?,?,?)",
+                       (memory_id, exec_id, "memory:" + corr, "semantic", text, ts))
+            db.execute("COMMIT")
+        event("execution.acted", {"execution_id": exec_id, "staged_memory_id": memory_id, "correlation_id": corr})
+        root = artifact_root()
+        root.mkdir(parents=True, exist_ok=True)
+        rel = corr + ".json"
+        doc = canonical({"correlation_id": corr, "execution_id": exec_id, "memory_id": memory_id,
+                         "content": text, "evidence_label": EVIDENCE_LABEL}) + "\n"
+        fd = os.open(str(root / rel), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(doc)
+        challenge = uuid.uuid4().hex
+        with connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("UPDATE executions SET artifact_relpath=?, verifier_challenge=? WHERE id=?", (rel, challenge, exec_id))
+            db.execute("COMMIT")
+        verdict = _verify(exec_id, challenge)
+    except Exception as exc:  # noqa: BLE001
+        return fail(type(exc).__name__ + ": " + str(exc))
+
+    if verdict.get("verdict") != "accepted":
+        return fail("verifier_rejected:" + str(verdict.get("reason")))
+    ts = now()
+    with connect() as db:
+        db.execute("BEGIN IMMEDIATE")
+        st = db.execute("SELECT * FROM memory_staging WHERE execution_id=?", (exec_id,)).fetchall()
+        if len(st) != 1:
+            db.execute("ROLLBACK")
+            return fail("staging_row_count")
+        db.execute("INSERT INTO memory(id,idempotency_key,kind,content,created,updated) VALUES (?,?,?,?,?,?)",
+                   (st[0]["id"], st[0]["idempotency_key"], st[0]["kind"], st[0]["content"], st[0]["created"], ts))
+        db.execute("DELETE FROM memory_staging WHERE execution_id=?", (exec_id,))
+        db.execute("UPDATE executions SET status='succeeded', verdict='accepted', reason='ok', finished=? WHERE id=?", (ts, exec_id))
+        db.execute("UPDATE tasks SET status='completed', result=?, updated=? WHERE id=?",
+                   (json.dumps({"memory_id": memory_id, "content": text}, sort_keys=True), ts, task_id))
+        db.execute("UPDATE agenda SET status='complete', updated=? WHERE id=?", (ts, g["id"]))
+        db.execute("COMMIT")
+    event("execution.verified", {"execution_id": exec_id, "verdict": "accepted", "verifier_pid": verdict.get("verifier_pid"), "correlation_id": corr})
+    event("state.updated", {"agenda_id": g["id"], "task_id": task_id, "memory_id": memory_id, "correlation_id": corr})
+    event("audit.closed", {"correlation_id": corr, "agenda_id": g["id"], "chain_ok": verify_chain()["ok"]})
+    return {"status": "succeeded", "agenda_id": g["id"], "task_id": task_id, "execution_id": exec_id,
+            "correlation_id": corr, "memory_id": memory_id, "evidence_label": EVIDENCE_LABEL}
+
+
+def _verify(exec_id: str, challenge: str) -> dict:
+    proc = subprocess.run([sys.executable, str(VERIFIER), "--db", str(db_path()), "--execution-id", exec_id,
+                           "--artifact-root", str(artifact_root()), "--challenge", challenge],
+                          capture_output=True, text=True, timeout=30)
+    if proc.returncode != 0:
+        return {"verdict": "rejected", "reason": "verifier_process_failed", "stderr": proc.stderr[-300:]}
+    out = json.loads(proc.stdout)
+    # The verifier must be a different process and must not rely on the worker's own report.
+    if not isinstance(out.get("verifier_pid"), int) or out["verifier_pid"] == os.getpid() or out.get("worker_self_report_consulted") is not False:
+        return {"verdict": "rejected", "reason": "verifier_identity_rejected"}
+    # Do not trust stdout alone: the verdict must also be on record in the verifier's own row.
+    with connect() as db:
+        obs = db.execute("SELECT * FROM verifier_observations WHERE execution_id=? ORDER BY created DESC, rowid DESC LIMIT 1",
+                         (exec_id,)).fetchone()
+    if obs is None:
+        return {"verdict": "rejected", "reason": "verifier_observation_missing"}
+    if obs["verdict"] != out.get("verdict") or obs["reason"] != out.get("reason") or obs["verifier_pid"] != out["verifier_pid"] \
+            or obs["worker_self_report_consulted"] != 0 or obs["correlation_id"] != out.get("correlation_id"):
+        return {"verdict": "rejected", "reason": "verifier_observation_mismatch"}
+    return out
+
+
+def status() -> dict:
+    if not db_path().exists():
+        return {"initialised": False, "schema": SCHEMA_REVISION, "state_dir": str(state_dir())}
+    with connect() as db:
+        counts = {t: db.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0]
+                  for t in ("agenda", "tasks", "executions", "memory", "memory_staging", "events", "verifier_observations")}
+        goals = [dict(r) for r in db.execute("SELECT title,status FROM agenda ORDER BY created")]
+    return {"initialised": True, "schema": SCHEMA_REVISION, "counts": counts, "goals": goals, "chain": verify_chain()}
+
+
+def main(argv: list[str]) -> int:
+    cmd = argv[1] if len(argv) > 1 else "status"
+    if cmd == "init":
+        print(json.dumps(init(), indent=2))
+    elif cmd == "goal":
+        print(json.dumps(add_goal(" ".join(argv[2:])), indent=2))
+    elif cmd == "run-once":
+        r = run_once()
+        print(json.dumps(r, indent=2))
+        return 0 if r["status"] in ("succeeded", "idle") else 1
+    elif cmd == "status":
+        print(json.dumps(status(), indent=2))
+    elif cmd == "verify":
+        r = verify_chain()
+        print(json.dumps(r, indent=2))
+        return 0 if r["ok"] else 1
+    else:
+        print("usage: lequtis.py init | goal <title> | run-once | status | verify", file=sys.stderr)
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv))
