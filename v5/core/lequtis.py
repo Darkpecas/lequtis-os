@@ -164,20 +164,40 @@ def _sync_anchor() -> None:
     _write_anchor(count, row["event_hash"] if row else GENESIS)
 
 
+def _migrate_54_noop() -> None:
+    """Recorded no-op migration for a 5.4-labelled state dir whose schema shape already matches.
+    A migration must never bless a chain: it verifies against the existing anchor first and
+    refuses, leaving revision, chain and anchor untouched, unless the chain reproduces it."""
+    with connect() as db:
+        names = {r["name"] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+        if "identity" not in names:
+            return
+        rev = db.execute("SELECT value FROM identity WHERE key='schema_revision'").fetchone()
+        if not (rev and rev["value"] == "lequtis-os-kernel-5.4" and _shape_matches(db)):
+            return
+        from_rev = rev["value"]
+    check = verify_chain()
+    if not check.get("ok"):
+        raise SystemExit(
+            f"schema guard: migration refused, {check.get('reason')} "
+            f"(events {check.get('events')}, anchor_events {check.get('anchor_events')}); "
+            "repair with 'verify' and an operator 'reanchor --operator' first")
+    with connect() as db:
+        db.execute("BEGIN IMMEDIATE")
+        _append_event(db, "schema.migrated", {"from": from_rev, "to": SCHEMA_REVISION,
+                                              "kind": "no-op", "schema_shape": "identical"})
+        db.execute("UPDATE identity SET value=? WHERE key='schema_revision'", (SCHEMA_REVISION,))
+        db.execute("COMMIT")
+    _sync_anchor()
+
+
 def init() -> dict:
+    _migrate_54_noop()
     with connect() as db:
         names = {r["name"] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
         if "identity" in names:
             rev = db.execute("SELECT value FROM identity WHERE key='schema_revision'").fetchone()
-            if rev and rev["value"] == "lequtis-os-kernel-5.4" and _shape_matches(db):
-                # Recorded no-op migration: the schema shape is identical, only the revision string moved.
-                db.execute("BEGIN IMMEDIATE")
-                _append_event(db, "schema.migrated", {"from": rev["value"], "to": SCHEMA_REVISION,
-                                                      "kind": "no-op", "schema_shape": "identical"})
-                db.execute("UPDATE identity SET value=? WHERE key='schema_revision'", (SCHEMA_REVISION,))
-                db.execute("COMMIT")
-                _sync_anchor()
-            elif rev and rev["value"] != SCHEMA_REVISION:
+            if rev and rev["value"] != SCHEMA_REVISION:
                 raise SystemExit(f"schema guard: database is {rev['value']}, not {SCHEMA_REVISION}")
         db.executescript(SCHEMA)
         cols = {r["name"] for r in db.execute("PRAGMA table_info(executions)")}

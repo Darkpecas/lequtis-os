@@ -1,6 +1,6 @@
 # LeQutis v5 — design and acceptance tests for the builder
 
-Author: Q (technical designer). Builder: Kimi K3. Status: v5.5.1 (system 3 senses/actions plus a recorded no-op migration from 5.4) is on
+Author: Q (technical designer). Builder: Kimi K3. Status: v5.5.2 (system 3 senses/actions plus a recorded no-op migration from 5.4 that verifies the chain against the existing anchor before it records anything) is on
 branch `lequtis-v5-skeleton` (draft PR #84). Nothing here is a GO to merge into `main`; Alan decides that.
 
 ## 1. The idea

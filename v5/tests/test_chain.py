@@ -352,6 +352,41 @@ class ChainTests(unittest.TestCase):
         self.assertEqual(ev[0]["from"], "lequtis-os-kernel-5.4")
         self.assertTrue(lequtis.verify_chain()["ok"])
 
+    def test_migration_refuses_a_truncated_chain_and_leaves_it_for_the_operator(self):
+        lequtis.init()
+        lequtis.add_goal("remember: one")
+        lequtis.run_once()
+        with lequtis.connect() as db:
+            db.execute("UPDATE identity SET value='lequtis-os-kernel-5.4' WHERE key='schema_revision'")
+            db.execute("DELETE FROM events WHERE seq = (SELECT MAX(seq) FROM events)")
+        anchor_before = lequtis._read_anchor()
+        self.assertFalse(lequtis.verify_chain()["ok"])
+        with self.assertRaises(SystemExit) as cm:
+            lequtis.init()
+        self.assertIn("anchor_mismatch", str(cm.exception))
+        with lequtis.connect() as db:
+            self.assertEqual(db.execute("SELECT value FROM identity WHERE key='schema_revision'").fetchone()[0],
+                             "lequtis-os-kernel-5.4")
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM events WHERE event_type='schema.migrated'").fetchone()[0], 0)
+        self.assertEqual(lequtis._read_anchor(), anchor_before)
+
+    def test_migration_refuses_when_the_anchor_was_tampered(self):
+        lequtis.init()
+        lequtis.add_goal("remember: one")
+        lequtis.run_once()
+        with lequtis.connect() as db:
+            db.execute("UPDATE identity SET value='lequtis-os-kernel-5.4' WHERE key='schema_revision'")
+        a = lequtis._read_anchor()
+        lequtis._write_anchor(a["events"], "f" * 64)
+        tampered = lequtis._read_anchor()
+        with self.assertRaises(SystemExit) as cm:
+            lequtis.init()
+        self.assertIn("anchor_mismatch", str(cm.exception))
+        self.assertEqual(lequtis._read_anchor(), tampered)
+        with lequtis.connect() as db:
+            self.assertEqual(db.execute("SELECT value FROM identity WHERE key='schema_revision'").fetchone()[0],
+                             "lequtis-os-kernel-5.4")
+
     def test_anchor_write_leaves_no_temp_and_survives_two_writers(self):
         lequtis.init()
         lequtis.add_goal("remember: one")
