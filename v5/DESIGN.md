@@ -530,6 +530,18 @@ existing anchor first, as v5.5.2 did.
   old database before migration. That is accepted for carrying old memory forward, and
   `docs/system6_notes.md` must state it as the migration's trust boundary (same class as the anchor
   stored beside the database).
+- Note-label scope (Q, 18:50 UTC; applied in r2): only notes of the same label supersede each
+  other. `note:<label>` kinds are independent: `note todo: a` then `note shopping: b` leaves both
+  active with no `memory.superseded`; a later `note todo: c` supersedes only the active `note todo:`
+  row. Pinned in `tests/test_system6_extra.py`; frozen M1–M14 unchanged.
+- Trust-boundary wording (Oracle, refined 18:56 UTC): the limit covers any active row that has no
+  `memory.created` event, on a migrated database or one created at 5.7 — not only pre-5.7 rows. A
+  per-database flag that would refuse such rows is noted as a future tightening, out of scope here.
+- `prior_failure` reporting (Q, 18:56 UTC, after CoS's probe): when a goal fails `memory_absent` and
+  a later goal returns a non-idle result in the same `run_once` call, the returned dict carries
+  `prior_failure` {agenda_id, status, reason} taken from the earlier failure; the failed goal stays
+  open with its attempt counted, and a spent red approval needs a fresh approval to retry.
+  Single-goal behaviour is unchanged (M7). Pinned in `tests/test_system6_extra.py`.
 
 ### 5.3 System 8a — backup, restore, signed anchor (S1–S5)
 
