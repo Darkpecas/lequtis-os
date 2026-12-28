@@ -270,6 +270,26 @@ class System6ExtraTests(unittest.TestCase):
         self.assertEqual(after, before)
         self.assertTrue(lequtis.verify_chain()["ok"])
 
+    def test_prior_failure_attached_when_a_later_goal_succeeds(self):
+        # Q ruling 28 Dec 18:56 UTC: an approved forget of absent text fails memory_absent and
+        # the queue moves on; the returned result for the later goal carries prior_failure.
+        g = lequtis.add_goal("forget: never stored")
+        self.assertEqual(lequtis.run_once()["status"], "awaiting_approval")
+        self._approve(g["id"])
+        lequtis.add_goal("log: second", key="log-second")
+        r = lequtis.run_once()
+        self.assertEqual(r["status"], "succeeded", r)
+        self.assertEqual(r["action"], "log")
+        pf = r.get("prior_failure")
+        self.assertIsInstance(pf, dict, r)
+        self.assertEqual(pf["agenda_id"], g["id"])
+        self.assertEqual(pf["status"], "failed")
+        self.assertIn("memory_absent", pf["reason"])
+        with lequtis.connect() as db:
+            st = db.execute("SELECT status FROM agenda WHERE id=?", (g["id"],)).fetchone()["status"]
+        self.assertEqual(st, "open")
+        self.assertTrue(lequtis.verify_chain()["ok"])
+
 
 if __name__ == "__main__":
     unittest.main()

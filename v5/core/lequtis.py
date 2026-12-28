@@ -1262,6 +1262,12 @@ def run_once() -> dict:
             continue
         if r["status"] == "idle" and first_failure is not None:
             return first_failure
+        if first_failure is not None:
+            # Q ruling 28 Dec 18:56 UTC: a later goal's result is returned, but the earlier
+            # memory_absent failure in the same call is attached so the caller still sees it.
+            r["prior_failure"] = {"agenda_id": first_failure.get("agenda_id"),
+                                  "status": first_failure.get("status"),
+                                  "reason": first_failure.get("reason")}
         return r
 
 

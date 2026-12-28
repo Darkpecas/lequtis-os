@@ -88,7 +88,11 @@ shape is still one recorded no-op straight to 5.7.
 - A `memory_absent` verdict (a recall that finds nothing, a forget that matches nothing) fails
   closed as before: the goal stays open, the attempt counts, and the queue moves on to the next
   open goal in the same `run_once` call so one missing recall does not block the goals behind it.
-  `run_once` returns that first failure if nothing else ran.
+  `run_once` returns that first failure if nothing else ran. If a later goal returns a
+  non-idle result in the same call, that result is returned with `prior_failure`
+  {agenda_id, status, reason} taken from the earlier failure (Q ruling 28 Dec 18:56 UTC,
+  after CoS's probe); the failed goal stays open with its attempt counted, and a spent red
+  approval needs a fresh approval to retry.
 - New event types, all chained: `memory.created`, `memory.unchanged`, `memory.superseded`,
   `memory.forgotten`.
 
@@ -131,11 +135,13 @@ chain that does not reproduce the anchor and leaves the database untouched.
 r2 additions (Q review gap, non-frozen): note labels are independent and a same-label note
 supersedes only its own label; two identical `log:` rows are both blanked by one forget with
 two memory.forgotten and verify ok; a forget of absent text with an approval fails closed
-memory_absent with no memory.forgotten and memory unchanged.
+memory_absent with no memory.forgotten and memory unchanged; an approved forget of absent
+text with a log: goal queued behind it returns succeeded for the log goal with
+prior_failure {agenda_id of the forget goal, failed, memory_absent} attached.
 
 ## Result
 
 - Full suite from a fresh clone at the implementation commit: 135 tests, OK (115 prior + 13
-  frozen system 6 + 7 extra). M11 and G10 subprocess runs included. r2 adds 3 extra tests:
-  138 tests.
+  frozen system 6 + 7 extra). M11 and G10 subprocess runs included. r2 adds 4 extra tests and the prior_failure line in run_once:
+  139 tests.
 - Evidence label: LOCAL PROOF, NOT LIVE VPS VERIFIED.
