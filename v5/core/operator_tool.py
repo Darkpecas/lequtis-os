@@ -34,6 +34,7 @@ CLI:
 from __future__ import annotations
 
 import argparse
+import fcntl
 import hashlib
 import json
 import os
@@ -194,11 +195,63 @@ def _deliver(outbox_id: str) -> dict:
             return {"ok": False, "reason": "already_delivered"}
         if not _outbox_approval_ok(db, row):
             return {"ok": False, "reason": "no_approval"}
+        if lequtis.OUTBOX_ADAPTERS.get(row["action"]) is None:
+            return {"ok": False, "reason": "no_adapter"}
+    # FINDING S8b-1, second half (Oracle's staggered race): the guarded claim alone is not
+    # enough, because while the winner is inside the adapter call the row is already
+    # attempt_recorded and the provider ledger is still empty, so a second deliver would
+    # win the resend claim. A per-row non-blocking exclusive file lock, held for the whole
+    # send, closes that window: a concurrent deliver on the same row gets already_in_progress
+    # and never calls the adapter. The OS releases the lock if the holder dies; the
+    # attempt_recorded row and the provider ledger remain the durable record.
+    locks = lequtis.state_dir() / "outbox_locks"
+    locks.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(locks, 0o700)
+    except OSError:
+        pass
+    lock_path = locks / (hashlib.sha256(outbox_id.encode()).hexdigest()[:32] + ".lock")
+    lock_fd = os.open(str(lock_path), os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    try:
+        try:
+            fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return {"ok": False, "reason": "already_in_progress", "outbox_id": outbox_id}
+        try:
+            return _deliver_locked(outbox_id)
+        finally:
+            fcntl.flock(lock_fd, fcntl.LOCK_UN)
+    finally:
+        os.close(lock_fd)
+
+
+def _deliver_locked(outbox_id: str) -> dict:
+    # Re-read under the per-row lock: a previous holder may have finished the send.
+    with lequtis.connect() as db:
+        row = db.execute("SELECT * FROM outbox WHERE id=?", (outbox_id,)).fetchone()
+        if row is None:
+            return {"ok": False, "reason": "unknown_outbox_row"}
+        if row["state"] == "delivered":
+            return {"ok": False, "reason": "already_delivered"}
         adapter = lequtis.OUTBOX_ADAPTERS.get(row["action"])
         if adapter is None:
             return {"ok": False, "reason": "no_adapter"}
         key, payload = row["idempotency_key"], row["payload"]
-        state = row["state"]
+        state, seen_attempts = row["state"], row["attempts"]
+
+    def _current_state() -> str | None:
+        with lequtis.connect() as db:
+            r = db.execute("SELECT state FROM outbox WHERE id=?", (outbox_id,)).fetchone()
+            return r["state"] if r is not None else None
+
+    def _lost_claim() -> dict:
+        # FINDING S8b-1 (Q r2 ruling): another deliver won the atomic claim. This caller must
+        # NOT call the adapter. If the winner has already finished the row is delivered;
+        # otherwise the send is in progress and the caller refuses with already_in_progress.
+        st = _current_state()
+        if st == "delivered":
+            return {"ok": False, "reason": "already_delivered", "outbox_id": outbox_id}
+        return {"ok": False, "reason": "already_in_progress", "outbox_id": outbox_id}
 
     def _commit_delivery(receipt: dict, from_attempt: bool) -> dict:
         ts = lequtis.now()
@@ -231,15 +284,25 @@ def _deliver(outbox_id: str) -> dict:
         clean = {"receipt_id": receipt["receipt_id"], "idempotency_key": key, "ts": receipt.get("ts")}
         return clean, None
 
-    def _record_attempt() -> None:
+    def _claim(expected: str, expected_attempts: int | None) -> bool:
+        """FINDING S8b-1: the transition to attempt_recorded is an atomic claim under
+        BEGIN IMMEDIATE. Only the caller whose guarded UPDATE changed exactly one row may
+        call the adapter; every other concurrent caller loses the claim."""
         with lequtis.connect() as db:
             db.execute("BEGIN IMMEDIATE")
-            db.execute("UPDATE outbox SET state='attempt_recorded', attempts=attempts+1 WHERE id=? AND state IN ('pending','attempt_recorded')",
-                       (outbox_id,))
+            if expected_attempts is None:
+                cur = db.execute("UPDATE outbox SET state='attempt_recorded', attempts=attempts+1 "
+                                 "WHERE id=? AND state=?", (outbox_id, expected))
+            else:
+                cur = db.execute("UPDATE outbox SET state='attempt_recorded', attempts=attempts+1 "
+                                 "WHERE id=? AND state=? AND attempts=?", (outbox_id, expected, expected_attempts))
+            won = cur.rowcount == 1
             db.execute("COMMIT")
+        return won
 
     if state == "pending":
-        _record_attempt()
+        if not _claim("pending", None):
+            return _lost_claim()
         receipt, refusal = _call_adapter()
         if refusal is not None:
             return refusal
@@ -256,8 +319,10 @@ def _deliver(outbox_id: str) -> dict:
                 return {"ok": False, "reason": "delivery_in_doubt", "outbox_id": outbox_id}
             receipt = {"receipt_id": e["receipt_id"], "idempotency_key": key, "ts": e.get("ts")}
             return _commit_delivery(receipt, from_attempt=True)
-        # The provider's ledger clearly has no entry: nothing was sent. Resend once, same key.
-        _record_attempt()
+        # The provider's ledger clearly has no entry: nothing was sent. Resend once, same key,
+        # guarded on the attempt count that was read so two racers cannot both resend.
+        if not _claim("attempt_recorded", seen_attempts):
+            return _lost_claim()
         receipt, refusal = _call_adapter()
         if refusal is not None:
             return refusal

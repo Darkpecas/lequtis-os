@@ -126,7 +126,10 @@ appends `outbox.delivered` in one transaction. A second `deliver` of an `attempt
 reconciles from the provider's signed ledger (`LEQUTIS_PROVIDER_LEDGER`,
 `LEQUTIS_PROVIDER_KEY_FILE`), resends once with the same key only when the ledger clearly has
 no entry, and refuses `delivery_in_doubt` when the ledger or key is missing or badly signed.
-Refusals: `unknown_outbox_row`, `already_delivered`, `no_approval`, `no_adapter`. A row still
+The transition to `attempt_recorded` (and a resend) is an atomic guarded claim, and a per-row
+non-blocking lock (`outbox_locks/` in the state dir) is held across the send, so a concurrent
+`deliver` of the same row refuses `already_in_progress` and never calls the adapter twice.
+Refusals: `unknown_outbox_row`, `already_delivered`, `already_in_progress`, `no_approval`, `no_adapter`. A row still
 `pending` at the next approved external claim or at `review.closed` gets one `outbox.gap` and
 is never auto-resent; `review` lists pending rows as `outbox_gap` items. `verify` reads the
 provider ledger, never the outbox, and fails `receipt_unconfirmed` when a stored or recorded
@@ -134,7 +137,7 @@ receipt is not confirmed by a validly signed ledger entry. No adapter or externa
 See docs/system8b_notes.md (DESIGN §5.5, §5.5a).
 ## Run it
 
-    python3 -m unittest discover -s tests -v          # 170 tests, from the repository root
+    python3 -m unittest discover -s tests -v          # 181 tests, from the repository root
     export LEQUTIS_STATE="$HOME/lequtis-demo"
     python3 core/lequtis.py init
     python3 core/lequtis.py goal "remember: the sky is blue"

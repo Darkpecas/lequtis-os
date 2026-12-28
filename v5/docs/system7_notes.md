@@ -30,7 +30,8 @@ added.
    `reviews/<utc-date>-2.json`, then `-3.json`, and so on; an existing report is never
    overwritten or touched.
 6. `review.closed` is appended with exactly {from_seq, to_seq, events, report_sha256}, where
-   `report_sha256` is the sha256 of the report file bytes. The anchor is synced.
+   `report_sha256` is the sha256 of the report file bytes. The anchor is synced before the
+   commit (r2, S7-3), inside the same write transaction.
 7. stdout carries the report object plus three fields: `report` (the file path), `report_sha256`
    and `review_closed_seq`.
 ## Privacy rule (DESIGN §5.4a)
@@ -43,6 +44,25 @@ A review writes nothing to `agenda`, `tasks`, `executions`, `memory`, `memory_st
 `review.closed` event (and, once the outbox exists, an `outbox.gap` where the outbox rules say
 one is due). A review never changes an anchor relation other than syncing the anchor to the
 chain it just extended.
+## Anchor signing (FINDING S7-2, r2 correction)
+Syncing the anchor keeps a signed anchor signed only when `LEQUTIS_ANCHOR_KEY_FILE` is present
+in the review's environment. A keyless write to a state directory that already holds a signed
+anchor rewrites `anchor.json` without its `mac` (the same pre-existing kernel `_write_anchor`
+behaviour as a plain `goal`), and `verify` then reports `anchor_unauthenticated` until the next
+write that carries the key re-signs it. The nightly timer MUST therefore run with
+`LEQUTIS_ANCHOR_KEY_FILE` set. Failing closed on a keyless write to a signed state is recorded
+as a known gap for a later ruling, not changed here.
+## Concurrency (FINDING S7-3, r2 fix)
+`_review` takes the SQLite write lock (`BEGIN IMMEDIATE`) before it reads `events`, and reads
+the last `review.closed` seq and the tip only inside that lock; the report file, its sha256 and
+the `review.closed` row all come from that one locked read. The anchor sync is done before COMMIT,
+on the locked connection (`_write_anchor(..., db=db)`), so the anchor written is the one for
+this range and no other writer can move the tip between the read and the sync; a fault in the
+anchor write rolls the review transaction back. A review that was waiting on the lock therefore starts its range at the previous
+review's marker (events 0 if nothing else was appended) and never overlaps it. Probe result:
+8 parallel reviews on one state gave exactly one non-zero range and seven zero-event rows,
+with contiguous, non-overlapping ranges and `verify` ok (see the r2 delivery message for the
+exact output).
 ## Errors
 An unexpected fault is returned as {"ok": false, "reason": "error", "error": "<ExceptionName>"}
 with exit 1 and no traceback on the terminal. A normal review exits 0.

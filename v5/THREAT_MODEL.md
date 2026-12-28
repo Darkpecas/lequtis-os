@@ -67,7 +67,9 @@ System 8b (outbox): an approved external action is never sent by `run_once`. The
 `pending` outbox row in the same transaction as `approval.consumed`, and only the operator-run
 `operator_tool.py deliver <outbox_id>` calls a registered adapter, once per attempt. Delivery is
 at-most-once with a recorded gap: the row is committed `attempt_recorded` before the adapter is
-called, so a crash after the provider accepted leaves a marker, not a silent retry. A second
+called, so a crash after the provider accepted leaves a marker, not a silent retry; a per-row
+non-blocking lock held across the send makes a concurrent second `deliver` refuse
+`already_in_progress` instead of sending again. A second
 `deliver` trusts only the provider's signed ledger, outside the state dir: an entry reconciles,
 no entry means one resend with the same idempotency key, and a missing, unreadable or badly
 signed ledger is `delivery_in_doubt` with nothing called. A row left `pending` when the next

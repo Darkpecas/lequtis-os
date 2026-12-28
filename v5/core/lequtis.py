@@ -378,7 +378,7 @@ def _anchor_auth(anchor: dict, rows=None) -> tuple[str | None, bool]:
     return _anchor_auth_with(anchor, rows, False, None, _signing_state())
 
 
-def _write_anchor(count: int, tip: str) -> None:
+def _write_anchor(count: int, tip: str, db=None) -> None:
     doc = {"events": count, "tip": tip}
     signed = False
     if anchor_key_path() is not None:
@@ -400,8 +400,13 @@ def _write_anchor(count: int, tip: str) -> None:
         if tmp.exists():
             tmp.unlink()
     if signed:
-        with connect() as db:
+        if db is not None:
+            # r2 (S7-3): called inside the caller's open write transaction; the identity row
+            # commits or rolls back with it.
             db.execute("INSERT OR REPLACE INTO identity(key,value) VALUES('anchor_signing','on')")
+        else:
+            with connect() as conn:
+                conn.execute("INSERT OR REPLACE INTO identity(key,value) VALUES('anchor_signing','on')")
 
 
 def _read_anchor() -> dict | None:
@@ -2011,19 +2016,34 @@ def _pending_outbox_rows(db: sqlite3.Connection) -> list:
         return db.execute("SELECT * FROM outbox WHERE state='pending' ORDER BY created, id").fetchall()
     except sqlite3.OperationalError:
         return []  # pre-8b shape
-def _outbox_gap_items(db: sqlite3.Connection) -> list:
-    """Rows still pending that have no outbox.gap yet: a gap is due at the next approved
-    external claim or at review.closed. A pending row merely waiting for the operator's
-    deliver is not a gap until one of those happens."""
+def _open_outbox_rows(db: sqlite3.Connection) -> list:
+    """FINDING S8b-2 ruling (r2): every outbox row not yet delivered, i.e. pending OR
+    attempt_recorded (a row left by a failed send or a crash). Empty on a pre-8b shape."""
+    try:
+        return db.execute("SELECT * FROM outbox WHERE state IN ('pending','attempt_recorded') "
+                          "ORDER BY created, id").fetchall()
+    except sqlite3.OperationalError:
+        return []
+
+
+def _outbox_gap_items(db: sqlite3.Connection, rows=None) -> list:
+    """Rows that have no outbox.gap yet: a gap is due at the next approved external claim
+    (pending rows only, frozen O3) or at review.closed (pending AND attempt_recorded rows,
+    FINDING S8b-2 ruling). A pending row merely waiting for the operator's deliver is not a
+    gap until one of those happens; attempt_recorded rows are surfaced by review only."""
     gapped = _gapped_outbox_ids(db)
-    return [r for r in _pending_outbox_rows(db) if r["id"] not in gapped]
+    rows = _pending_outbox_rows(db) if rows is None else rows
+    return [r for r in rows if r["id"] not in gapped]
 
 
-def _outbox_append_gaps(db: sqlite3.Connection) -> list:
+def _outbox_append_gaps(db: sqlite3.Connection, include_attempt: bool = False) -> list:
     """Append one outbox.gap {outbox_id, agenda_id, idempotency_key} per due row, inside the
-    caller's open transaction. Returns the outbox ids gapped."""
+    caller's open transaction. Returns the outbox ids gapped. At an approved external claim
+    (include_attempt False) only pending rows are gapped; review passes True so a row left
+    attempt_recorded by a failed send or a crash is surfaced too (FINDING S8b-2 ruling)."""
     out = []
-    for r in _outbox_gap_items(db):
+    rows = _open_outbox_rows(db) if include_attempt else _pending_outbox_rows(db)
+    for r in _outbox_gap_items(db, rows):
         _append_event(db, "outbox.gap", {"outbox_id": r["id"], "agenda_id": r["agenda_id"],
                                          "idempotency_key": r["idempotency_key"]})
         out.append(r["id"])
@@ -2137,10 +2157,11 @@ def _review_items(db: sqlite3.Connection, rows, ts: str) -> list:
         if str(p.get("expires", "")) and p["expires"] <= ts:
             items.append({"kind": "approval_expired_unconsumed", "approval_id": aid,
                           "agenda_id": p.get("agenda_id")})
-    for r in _pending_outbox_rows(db):
-        # System 8b: every row still pending at review is a gap (one raised at an earlier
-        # claim, or due now when review.closed is appended); the report lists it, ids only
-        # (DESIGN 5.4a).
+    for r in _open_outbox_rows(db):
+        # System 8b: every row still pending or attempt_recorded at review is a gap (one
+        # raised at an earlier claim or review, or due now when review.closed is appended;
+        # FINDING S8b-2 ruling for attempt_recorded); the report lists it, ids only
+        # (DESIGN 5.4a). It clears only when the row is delivered or reconciled.
         items.append({"kind": "outbox_gap", "outbox_id": r["id"], "agenda_id": r["agenda_id"],
                       "idempotency_key": r["idempotency_key"]})
     anchor = _read_anchor()
@@ -2176,35 +2197,53 @@ def review() -> dict:
 
 def _review() -> dict:
     init()
-    with connect() as db:
-        rows = db.execute("SELECT * FROM events ORDER BY seq").fetchall()
-    ts = now()
-    tip = rows[-1]["seq"] if rows else 0
-    closed = [r["seq"] for r in rows if r["event_type"] == "review.closed"]
-    from_seq = closed[-1] if closed else 0
-    counts = _review_counts(rows, from_seq, tip)
-    with connect() as db:
-        items = _review_items(db, rows, ts)
-    report = {"schema": SCHEMA_REVISION, "generated": ts, "from_seq": from_seq, "to_seq": tip,
-              "events": tip - from_seq, "counts": counts, "items": items}
-    data = (json.dumps(report, indent=2, sort_keys=True) + "\n").encode()
-    reviews = state_dir() / "reviews"
-    reviews.mkdir(parents=True, exist_ok=True)
+    # FINDING S7-3 (r2): the whole read-decide-append sequence runs under the SQLite write
+    # lock (BEGIN IMMEDIATE). The last review.closed seq and the tip are re-read inside the
+    # lock, so a second review that was waiting takes the range after the first one's marker
+    # (events 0 if nothing else happened) and can never claim the same events twice. The
+    # report file, its sha256 and the review.closed row are produced from that one locked
+    # read, so the recorded range always matches the report.
+    db = connect()
     try:
-        os.chmod(reviews, 0o700)
-    except OSError:
-        pass
-    path = _review_report_path(reviews, _utc_date())
-    _write_new_file(path, data)
-    _fsync_dir(reviews)
-    report_sha = hashlib.sha256(data).hexdigest()
-    payload = {"from_seq": from_seq, "to_seq": tip, "events": tip - from_seq, "report_sha256": report_sha}
-    with connect() as db:
         db.execute("BEGIN IMMEDIATE")
-        gaps = _outbox_append_gaps(db)  # outbox.gap where due, before review.closed
-        seq = _append_event(db, "review.closed", payload)
-        db.execute("COMMIT")
-    _sync_anchor()
+        try:
+            rows = db.execute("SELECT * FROM events ORDER BY seq").fetchall()
+            ts = now()
+            tip = rows[-1]["seq"] if rows else 0
+            closed = [r["seq"] for r in rows if r["event_type"] == "review.closed"]
+            from_seq = closed[-1] if closed else 0
+            counts = _review_counts(rows, from_seq, tip)
+            items = _review_items(db, rows, ts)
+            report = {"schema": SCHEMA_REVISION, "generated": ts, "from_seq": from_seq, "to_seq": tip,
+                      "events": tip - from_seq, "counts": counts, "items": items}
+            data = (json.dumps(report, indent=2, sort_keys=True) + "\n").encode()
+            reviews = state_dir() / "reviews"
+            reviews.mkdir(parents=True, exist_ok=True)
+            try:
+                os.chmod(reviews, 0o700)
+            except OSError:
+                pass
+            path = _review_report_path(reviews, _utc_date())
+            _write_new_file(path, data)
+            _fsync_dir(reviews)
+            report_sha = hashlib.sha256(data).hexdigest()
+            payload = {"from_seq": from_seq, "to_seq": tip, "events": tip - from_seq,
+                       "report_sha256": report_sha}
+            gaps = _outbox_append_gaps(db, include_attempt=True)  # outbox.gap where due, before review.closed
+            seq = _append_event(db, "review.closed", payload)
+            # r2 (S7-3, Q ruling): the anchor sync is done before COMMIT, on the locked
+            # connection, so the anchor written is the one for this range and no other
+            # writer can have moved the tip between the read and the sync.
+            last = db.execute("SELECT event_hash FROM events ORDER BY seq DESC LIMIT 1").fetchone()
+            total = db.execute("SELECT COUNT(*) FROM events").fetchone()[0]
+            _write_anchor(total, last["event_hash"] if last else GENESIS, db=db)
+            db.execute("COMMIT")
+        except BaseException:
+            if db.in_transaction:
+                db.execute("ROLLBACK")
+            raise
+    finally:
+        db.close()
     out = dict(report)
     out["report"] = str(path)
     out["report_sha256"] = report_sha
@@ -2212,8 +2251,6 @@ def _review() -> dict:
     if gaps:
         out["gaps"] = gaps
     return out
-
-
 def main(argv: list[str]) -> int:
     cmd = argv[1] if len(argv) > 1 else "status"
     if cmd == "init":
