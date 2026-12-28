@@ -612,6 +612,21 @@ state dir and does not read or write the live one. Backup dir files: `lequtis.db
   must say so.
 - The backup db is the single self-contained file written by SQLite's online backup API; no `-wal`
   or `-shm` file is copied, and `db_sha256` is the sha256 of that file's bytes.
+### 5.3b System 8a rulings after the build (Q, 28 Dec 19:29–19:36 UTC) — notes only; frozen S1–S5 unchanged
+- Extra coverage (Oracle's five gaps) goes in `tests/test_system8a_extra.py`, non-frozen, after
+  S1–S5 are green: refused restore leaves `--to` absent or empty and the backup byte-identical;
+  signed backup restored with a wrong key is refused; a spliced backup (db from A, anchor from B,
+  manifest hashes recomputed) is refused; missing or broken inputs give clean JSON, exit 1, no
+  traceback; backup leaves the live `anchor.json` bytes unchanged.
+- Restoring a signed backup without a key is refused at restore with `anchor_unauthenticated`
+  and writes no state directory (the alternative branch the frozen test allows is not taken).
+  A wrong key is refused `anchor_mac_mismatch`.
+- `approvals.db` and `artifacts/` are outside the backup; the backup is the kernel database, the
+  anchor and the manifest. The kernel never uploads a backup; moving it off-host is the operator's
+  job. Restoring over live state is a deliberate operator action outside the command.
+- Line numbers: the five frozen sections were cited at d1080e3 numbering (G 347–395, M 458–506,
+  S 556–595, R 622–658, O 711–763). After the §5.2a notes they sit at G 347–395, M 458–506,
+  S 568–607, R 634–670, O 723–775 with identical text; the section sha256 is the anchor.
 
 ### 5.4 System 7 — nightly review (R1–R4)
 

@@ -41,3 +41,15 @@ that predate 5.7 and have no `memory.created` event are accepted as backfilled a
 `verify` cannot tell a backfilled row from one hand-inserted into the old database before
 migration. Only `recall` and `forget`'s own match read memory content; any future action that
 reads memory is amber at least.
+
+System 8a (backup and restore): `backup --to <dir>` copies the database with SQLite's online backup
+API into a new or empty directory outside the state dir, copies `anchor.json` byte for byte, writes
+`manifest.json` (events, tip, anchor_sha256, db_sha256, created) and verifies the copy against its
+own anchor by the live verify rule before reporting success; `restore --from <dir> --to <newdir>`
+validates the backup fully before writing, restores into a new directory and verifies it there. A
+tampered event fails the chain check (`hash_mismatch`) or the anchor relation (`anchor_mismatch`);
+a manifest edited in any field, or a missing manifest, fails `manifest_mismatch`. The manifest is
+not signed: without a signing key an adversary who rewrites database, anchor and manifest together
+can forge a backup, so the real defence is the system 5 signed anchor with its key held outside the
+state dir and off the backup medium. Neither command appends an event to the live chain. See
+docs/system8a_notes.md.

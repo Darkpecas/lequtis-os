@@ -34,6 +34,11 @@ Systems so far:
         goal by goal_sha256, expires (amber 24 h, red 1 h), is consumed by exactly one
         execution, and is only valid when the approver principal differs from the worker's
         recorded principal. Approvals are written only by core/operator_tool.py.
+  v5.7a system 8a, backup and restore (DESIGN.md section 5.3): `backup --to <dir>` copies the
+        database with SQLite's online backup API, copies anchor.json and writes manifest.json,
+        then verifies the copy against its own anchor; `restore --from <dir> --to <newdir>`
+        validates the backup, restores into a new directory and verifies it there. Neither
+        command appends an event to the live chain. See docs/system8a_notes.md.
 """
 from __future__ import annotations
 
@@ -308,6 +313,32 @@ def _operator_signing_off(rows) -> bool:
     return False
 
 
+def _anchor_auth_with(anchor: dict, rows, key_configured: bool, key: bytes | None,
+                      state: str | None) -> tuple[str | None, bool]:
+    """(reason, authenticated) for an anchor document, given the key material and the
+    recorded signing state of the database it belongs to. Shared by verify_chain (live
+    state) and _snapshot_verify (a backup or restored copy read from its own files)."""
+    if key_configured:
+        if key is None:
+            return "anchor_unauthenticated", False
+        mac = anchor.get("mac")
+        if not (isinstance(mac, str) and len(mac) == 64 and all(c in "0123456789abcdef" for c in mac)):
+            return "anchor_unauthenticated", False
+        if not hmac.compare_digest(mac, _anchor_mac(key, anchor.get("events"), anchor.get("tip"))):
+            return "anchor_mac_mismatch", False
+        return None, True
+    if "mac" in anchor:
+        return "anchor_unauthenticated", False
+    chain_off = rows is not None and _operator_signing_off(rows)
+    if chain_off:
+        if state != "off":
+            return "anchor_unauthenticated", False  # chain says off, row disagrees
+        return None, False
+    if state in ("on", "off"):
+        return "anchor_unauthenticated", False  # row claims signed or off; chain has no operator off event
+    return None, False
+
+
 def _anchor_auth(anchor: dict, rows=None) -> tuple[str | None, bool]:
     """(reason, authenticated) for a read anchor. None reason means acceptable.
     The key is the authority (Q ruling 28 Dec 18:07 UTC, Oracle finding): whenever a key
@@ -322,23 +353,8 @@ def _anchor_auth(anchor: dict, rows=None) -> tuple[str | None, bool]:
             k = _anchor_key()
         except SystemExit:
             return "anchor_unauthenticated", False
-        mac = anchor.get("mac")
-        if not (isinstance(mac, str) and len(mac) == 64 and all(c in "0123456789abcdef" for c in mac)):
-            return "anchor_unauthenticated", False
-        if not hmac.compare_digest(mac, _anchor_mac(k, anchor.get("events"), anchor.get("tip"))):
-            return "anchor_mac_mismatch", False
-        return None, True
-    state = _signing_state()
-    if "mac" in anchor:
-        return "anchor_unauthenticated", False
-    chain_off = rows is not None and _operator_signing_off(rows)
-    if chain_off:
-        if state != "off":
-            return "anchor_unauthenticated", False  # chain says off, row disagrees
-        return None, False
-    if state in ("on", "off"):
-        return "anchor_unauthenticated", False  # row claims signed or off; chain has no operator off event
-    return None, False
+        return _anchor_auth_with(anchor, rows, True, k, None)
+    return _anchor_auth_with(anchor, rows, False, None, _signing_state())
 
 
 def _write_anchor(count: int, tip: str) -> None:
@@ -779,10 +795,25 @@ def _memory_check(db: sqlite3.Connection, rows) -> tuple[str | None, str | None]
 def verify_chain() -> dict:
     if not db_path().exists():
         return {"ok": False, "reason": "no_database", "events": 0}
+    anchor = _read_anchor()
+    if anchor_key_path() is not None:
+        try:
+            key_configured, key, state = True, _anchor_key(), None
+        except SystemExit:
+            key_configured, key, state = True, None, None
+    else:
+        key_configured, key, state = False, None, _signing_state()
     with connect() as db:
         rows = db.execute("SELECT * FROM events ORDER BY seq").fetchall()
-        exec_reason, exec_aid = _approval_execution_check(db)
-        mem_reason, mem_id = _memory_check(db, rows)
+        return _verify_parts(db, rows, anchor, key_configured, key, state)
+
+
+def _verify_parts(db, rows, anchor, key_configured: bool, key: bytes | None, state: str | None) -> dict:
+    """The verify_chain checks over an open database, its event rows, an anchor document
+    and the signing inputs. Shared by verify_chain (live state) and _snapshot_verify (a
+    backup or restored copy), so a backup is verified by exactly the live rule."""
+    exec_reason, exec_aid = _approval_execution_check(db)
+    mem_reason, mem_id = _memory_check(db, rows)
     tip, broken = _chain_check(rows)
     if broken is not None:
         return {"ok": False, "events": len(rows), "broken_at": broken, "reason": "hash_mismatch"}
@@ -796,10 +827,9 @@ def verify_chain() -> dict:
             return {"ok": False, "events": len(rows), "tip": tip, "reason": reason, "seq": seq}
     if mem_reason is not None:
         return {"ok": False, "events": len(rows), "tip": tip, "reason": mem_reason, "memory_id": mem_id}
-    anchor = _read_anchor()
     if anchor is None:
         return {"ok": False, "events": len(rows), "tip": tip, "reason": "anchor_missing"}
-    auth_reason, authenticated = _anchor_auth(anchor, rows)
+    auth_reason, authenticated = _anchor_auth_with(anchor, rows, key_configured, key, state)
     if auth_reason is not None:
         return {"ok": False, "events": len(rows), "tip": tip, "reason": auth_reason}
     rel = _anchor_relation(rows, anchor)
@@ -1619,6 +1649,295 @@ def status() -> dict:
     return {"initialised": True, "schema": SCHEMA_REVISION, "counts": counts, "goals": goals, "chain": verify_chain()}
 
 
+# ---- system 8a: backup and restore ------------------------------------------
+BACKUP_FILES = ("lequtis.db", "anchor.json", "manifest.json")
+HEX64 = re.compile(r"^[0-9a-f]{64}$")
+
+
+def _inside(path: Path, root: Path) -> bool:
+    """True when path resolves to root or below it (root need not exist)."""
+    try:
+        path.resolve().relative_to(root.resolve())
+        return True
+    except ValueError:
+        return False
+
+
+def _fsync_dir(path: Path) -> None:
+    try:
+        fd = os.open(str(path), os.O_RDONLY)
+    except OSError:
+        return
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def _write_new_file(path: Path, data: bytes, mode: int = 0o600) -> None:
+    """Write data to a new file (O_EXCL, no symlink follow), fsync, then rename into place."""
+    fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, mode)
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+            fh.flush()
+            os.fsync(fh.fileno())
+    except BaseException:
+        try:
+            path.unlink()
+        except OSError:
+            pass
+        raise
+
+
+def _sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _ro_connect(path: Path) -> sqlite3.Connection:
+    """Read-only connection: never creates a journal, WAL or SHM file beside the database."""
+    conn = sqlite3.connect("file:" + quote(str(path), safe="/") + "?mode=ro", uri=True, timeout=30)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+def _verify_snapshot(db_file: Path, anchor: dict | None) -> dict:
+    """Verify a database file against an anchor document by exactly the live verify rule.
+    The signing inputs come from the environment (key) and from the snapshot's own
+    identity row (recorded signing state), never from the live state directory."""
+    key_configured = anchor_key_path() is not None
+    key = None
+    if key_configured:
+        try:
+            key = _anchor_key()
+        except SystemExit:
+            key = None
+    try:
+        conn = _ro_connect(db_file)
+    except sqlite3.Error:
+        return {"ok": False, "events": 0, "reason": "db_unreadable"}
+    try:
+        rows = conn.execute("SELECT * FROM events ORDER BY seq").fetchall()
+        row = conn.execute("SELECT value FROM identity WHERE key='anchor_signing'").fetchone()
+        state = row["value"] if row else None
+        return _verify_parts(conn, rows, anchor, key_configured, key, state)
+    except sqlite3.Error:
+        return {"ok": False, "events": 0, "reason": "db_unreadable"}
+    finally:
+        conn.close()
+
+
+def _manifest_problem(man) -> str | None:
+    if not isinstance(man, dict):
+        return "manifest_mismatch"
+    ev = man.get("events")
+    if not isinstance(ev, int) or isinstance(ev, bool) or ev < 0:
+        return "manifest_mismatch"
+    for field in ("tip", "anchor_sha256", "db_sha256"):
+        v = man.get(field)
+        if not isinstance(v, str) or not HEX64.match(v):
+            return "manifest_mismatch"
+    created = man.get("created")
+    if not isinstance(created, str) or not created.strip():
+        return "manifest_mismatch"
+    return None
+
+
+def _check_dir(dirpath: Path) -> tuple[dict, dict | None]:
+    """Check a backup or restored directory: manifest present and well formed, both file
+    hashes match the manifest, and the database verifies against its own anchor and
+    reproduces the manifest's events and tip. Returns (result, detail)."""
+    mpath, dbfile, apath = dirpath / "manifest.json", dirpath / "lequtis.db", dirpath / "anchor.json"
+    if not mpath.is_file():
+        return {"ok": False, "reason": "manifest_mismatch"}, None
+    try:
+        man = json.loads(mpath.read_text())
+    except (ValueError, OSError, UnicodeDecodeError):
+        return {"ok": False, "reason": "manifest_mismatch"}, None
+    problem = _manifest_problem(man)
+    if problem:
+        return {"ok": False, "reason": problem}, None
+    if not dbfile.is_file() or not apath.is_file():
+        return {"ok": False, "reason": "manifest_mismatch"}, None
+    if _sha256_file(dbfile) != man["db_sha256"] or _sha256_file(apath) != man["anchor_sha256"]:
+        return {"ok": False, "reason": "manifest_mismatch"}, None
+    try:
+        anchor = json.loads(apath.read_text())
+    except (ValueError, OSError, UnicodeDecodeError):
+        anchor = None
+    if not isinstance(anchor, dict):
+        return {"ok": False, "reason": "anchor_mismatch"}, None
+    v = _verify_snapshot(dbfile, anchor)
+    if not v.get("ok"):
+        return {"ok": False, "reason": v.get("reason", "hash_mismatch"), "events": v.get("events")}, None
+    if v["events"] != man["events"] or v["tip"] != man["tip"]:
+        return {"ok": False, "reason": "manifest_mismatch"}, None
+    return {"ok": True}, {"manifest": man, "verify": v}
+
+
+def _remove_own_files(dest: Path, names) -> None:
+    for name in names:
+        try:
+            (dest / name).unlink()
+        except OSError:
+            pass
+
+
+def backup(to: str) -> dict:
+    """System 8a: copy the live state to a new backup directory, verify the copy against
+    its own anchor, and write a manifest. Never appends an event to the live chain."""
+    try:
+        return _backup(Path(to))
+    except Exception as e:  # never a traceback on the CLI
+        return {"ok": False, "reason": "error", "error": type(e).__name__}
+
+
+def _backup(dest: Path) -> dict:
+    state = state_dir()
+    if _inside(dest, state):
+        return {"ok": False, "reason": "dest_inside_state"}
+    if not db_path().exists():
+        return {"ok": False, "reason": "no_database"}
+    if dest.exists():
+        if not dest.is_dir() or any(dest.iterdir()):
+            return {"ok": False, "reason": "dest_not_empty"}
+    anchor_file = anchor_path()
+    if not anchor_file.is_file():
+        return {"ok": False, "reason": "anchor_missing"}
+    anchor_bytes = anchor_file.read_bytes()
+    try:
+        anchor_doc = json.loads(anchor_bytes.decode())
+    except (ValueError, UnicodeDecodeError):
+        return {"ok": False, "reason": "anchor_mismatch"}
+    created_dir = False
+    if not dest.exists():
+        dest.mkdir(parents=True, mode=0o700)
+        created_dir = True
+    tag = "%d-%s" % (os.getpid(), uuid.uuid4().hex[:8])
+    tmp_db = dest / ("lequtis.db.tmp-" + tag)
+    tmp_anchor = dest / ("anchor.json.tmp-" + tag)
+    tmp_manifest = dest / ("manifest.json.tmp-" + tag)
+    written = ["lequtis.db", "anchor.json", "manifest.json", tmp_db.name, tmp_anchor.name, tmp_manifest.name]
+
+    def fail(reason: str) -> dict:
+        _remove_own_files(dest, written)
+        if created_dir:
+            try:
+                dest.rmdir()
+            except OSError:
+                pass
+        return {"ok": False, "reason": reason}
+
+    try:
+        # 1. SQLite online backup API into a temp file; journal mode DELETE so the copy is
+        #    one self-contained file with no -wal or -shm beside it.
+        src = sqlite3.connect(str(db_path()), timeout=30)
+        try:
+            dst = sqlite3.connect(str(tmp_db), isolation_level=None)
+            try:
+                src.backup(dst)
+                dst.execute("PRAGMA journal_mode = DELETE").fetchone()
+            finally:
+                dst.close()
+        finally:
+            src.close()
+        for suffix in ("-wal", "-shm", "-journal"):
+            side = Path(str(tmp_db) + suffix)
+            if side.exists():
+                side.unlink()
+        os.chmod(tmp_db, 0o600)
+        fd = os.open(str(tmp_db), os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        os.replace(tmp_db, dest / "lequtis.db")
+        # 2. anchor.json, byte for byte (a signed anchor keeps its mac).
+        _write_new_file(tmp_anchor, anchor_bytes)
+        os.replace(tmp_anchor, dest / "anchor.json")
+        _fsync_dir(dest)
+        # 3. the copy is opened and verified against its own anchor before anything is reported.
+        v = _verify_snapshot(dest / "lequtis.db", anchor_doc)
+        if not v.get("ok"):
+            return fail(v.get("reason", "hash_mismatch"))
+        manifest = {"schema": SCHEMA_REVISION, "events": v["events"], "tip": v["tip"],
+                    "anchor_sha256": hashlib.sha256(anchor_bytes).hexdigest(),
+                    "db_sha256": _sha256_file(dest / "lequtis.db"), "created": now()}
+        _write_new_file(tmp_manifest, (json.dumps(manifest, sort_keys=True, indent=2) + "\n").encode())
+        os.replace(tmp_manifest, dest / "manifest.json")
+        _fsync_dir(dest)
+        # 4. the directory as a whole must pass the same check restore will apply.
+        check, detail = _check_dir(dest)
+        if not check.get("ok"):
+            return fail(check.get("reason", "manifest_mismatch"))
+        return {"ok": True, "to": str(dest), "events": v["events"], "tip": v["tip"],
+                "db_sha256": manifest["db_sha256"], "anchor_sha256": manifest["anchor_sha256"],
+                "anchor_authenticated": bool(v.get("anchor_authenticated"))}
+    except Exception:
+        _remove_own_files(dest, written)
+        if created_dir:
+            try:
+                dest.rmdir()
+            except OSError:
+                pass
+        raise
+
+
+def restore(frm: str, to: str) -> dict:
+    """System 8a: restore a verified backup into a new state directory and verify it there.
+    Never reads or writes the live state directory."""
+    try:
+        return _restore(Path(frm), Path(to))
+    except Exception as e:  # never a traceback on the CLI
+        return {"ok": False, "reason": "error", "error": type(e).__name__}
+
+
+def _restore(src: Path, dest: Path) -> dict:
+    if _inside(dest, state_dir()):
+        return {"ok": False, "reason": "dest_inside_state"}
+    if dest.exists() and (not dest.is_dir() or any(dest.iterdir())):
+        return {"ok": False, "reason": "dest_not_empty"}
+    if not src.is_dir():
+        return {"ok": False, "reason": "manifest_mismatch"}
+    # Validate the backup completely before a single byte is written.
+    check, detail = _check_dir(src)
+    if not check.get("ok"):
+        return {"ok": False, "reason": check.get("reason", "manifest_mismatch")}
+    created_dir = False
+    if not dest.exists():
+        dest.mkdir(parents=True, mode=0o700)
+        created_dir = True
+    written = list(BACKUP_FILES)
+    try:
+        for name in BACKUP_FILES:
+            _write_new_file(dest / name, (src / name).read_bytes())
+        _fsync_dir(dest)
+        check2, detail2 = _check_dir(dest)
+        if not check2.get("ok"):
+            _remove_own_files(dest, written)
+            if created_dir:
+                try:
+                    dest.rmdir()
+                except OSError:
+                    pass
+            return {"ok": False, "reason": check2.get("reason", "manifest_mismatch")}
+        v = detail2["verify"]
+        return {"ok": True, "from": str(src), "to": str(dest), "events": v["events"], "tip": v["tip"],
+                "anchor_authenticated": bool(v.get("anchor_authenticated"))}
+    except Exception:
+        _remove_own_files(dest, written)
+        if created_dir:
+            try:
+                dest.rmdir()
+            except OSError:
+                pass
+        raise
+
+
 def main(argv: list[str]) -> int:
     cmd = argv[1] if len(argv) > 1 else "status"
     if cmd == "init":
@@ -1673,9 +1992,30 @@ def main(argv: list[str]) -> int:
         r = anchor_signing_off(operator=operator, reason=reason)
         print(json.dumps(r, indent=2))
         return 0 if r["ok"] else 1
+    elif cmd == "backup":
+        args = argv[2:]
+        if "--to" not in args or args.index("--to") + 1 >= len(args):
+            print("usage: lequtis.py backup --to <dir>", file=sys.stderr)
+            return 2
+        r = backup(args[args.index("--to") + 1])
+        print(json.dumps(r, indent=2))
+        return 0 if r.get("ok") else 1
+    elif cmd == "restore":
+        args = argv[2:]
+        if "--from" not in args or "--to" not in args:
+            print("usage: lequtis.py restore --from <dir> --to <newdir>", file=sys.stderr)
+            return 2
+        fi, ti = args.index("--from"), args.index("--to")
+        if fi + 1 >= len(args) or ti + 1 >= len(args):
+            print("usage: lequtis.py restore --from <dir> --to <newdir>", file=sys.stderr)
+            return 2
+        r = restore(args[fi + 1], args[ti + 1])
+        print(json.dumps(r, indent=2))
+        return 0 if r.get("ok") else 1
     else:
         print("usage: lequtis.py init | goal <title> | run-once | status | verify | reanchor [--operator --reason <text>] | recover"
               " | reopen <agenda_id> --operator --reason <text> | anchor-signing off --operator --reason <text>"
+              " | backup --to <dir> | restore --from <dir> --to <newdir>"
               "   (approvals are recorded only by core/operator_tool.py approve <agenda_id> --reason <text>)", file=sys.stderr)
         return 2
     return 0

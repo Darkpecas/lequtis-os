@@ -145,7 +145,8 @@ the 5.7 schema.
 | Memory lifecycle | `log:` episodic, `note:` supersede, `remember:` idempotent, `forget:` red; status and content hash reconstructed by verify; 5.6 → 5.7 additive migration (v5.7, DESIGN §5.2) | built (system 6, awaiting Q review) |
 | Approval gate | risk declared per action; Amber/Red needs a recorded approval from a different principal; operator-owned approvals store; expiry; one-time consumption (v5.6, DESIGN.md §4) | built (Kimi K3); follow-up delivered, awaiting Q review and Alan's GO |
 | Gate trust fixes | fail-closed PR gate, reviewer-author check, anchor MAC, operator reopen | built (system 5, on v5.6; see docs/system5_notes.md) |
-| Recovery | single-transaction state+events, anchor lag vs tamper, operator-gated re-anchor, pid-start liveness, attempt cap over crashes/rejections/errors (v5.4.2) | built; backup/restore not built |
+| Recovery | single-transaction state+events, anchor lag vs tamper, operator-gated re-anchor, pid-start liveness, attempt cap over crashes/rejections/errors (v5.4.2) | built |
+| Backup / restore | `backup --to <dir>`, `restore --from <dir> --to <newdir>`; SQLite online backup API, anchor copied byte for byte, manifest with hashes, copy verified against its own anchor before success; neither appends an event; see docs/system8a_notes.md (DESIGN §5.3, §5.3a) | built (system 8a, awaiting Q review) |
 | Review | nightly self-review over `events` | not built |
 
 v5.6 adds the approval gate and the additive schema migration; see docs/system4_notes.md. v5.4 also checks worker pid start time against pid reuse. v5.4.2 counts every failed attempt (crashed, rejected, unsupported, error) and parks a goal after 3, and `init` refuses to relabel a mismatched schema revision. v5.5 adds the action registry, two new actions and one read-only sense; each criterion is deterministic and computed by the separate verifier.
