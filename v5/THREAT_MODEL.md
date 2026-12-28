@@ -7,3 +7,22 @@ refusal list, not a classifier, and it only ever refuses. System 4 (approval gat
 procedural control against accidents and haste, not a security boundary, until the approver
 runs as a different OS principal from the worker; on a single-user host nothing separates
 the two cryptographically.
+The v5.6 approval gate adds a boundary: approvals are written only by `core/operator_tool.py` into a
+separate store (`approvals.db`, mode 0600, never created by `init`), and an Amber or Red goal is not
+claimed without a valid approval bound to its sealed `goal_sha256`, unexpired, unconsumed and from a
+different OS principal than the worker's. It is a procedural control against accidents and haste, not
+a security boundary on a single-user host: the operator CLI and the worker share one OS principal, so
+a real approval is refused as `approval_same_principal` and the positive path is proven only with an
+injected principal in tests. The store is readable by anyone who can read the state directory; its
+protection is that only the operator tool writes it and the kernel consumes an approval once.
+
+The v5.6 follow-up closes two gaps the Oracle and CoS found in the first cut: the kernel no longer
+trusts the approvals store on its own. An approval row counts only if its id appears in a chained
+`approval.recorded` event matching its goal hash, agenda and approver, and consumption is recorded in
+the main database (`executions.approval_id` plus `approval.consumed`), never by writing to the store.
+`verify` rejects a consumption that is unrecorded or repeated (keyed on `approval_id`, so a goal may
+consume a second, fresh approval after a rejected attempt), and `reanchor` refuses to move the anchor
+past such a chain. A row typed straight into the store is refused as `approval_unrecorded`; resetting a
+store column cannot make an approval reusable. The
+residual limit is the chain itself: a writer who can rewrite the whole state directory and the anchor
+can still forge history, as the first paragraph says.

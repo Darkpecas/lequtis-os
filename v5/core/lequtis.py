@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""LeQutis v5.5 skeleton: one spine, one chain, crash-consistent audit, senses and actions.
+"""LeQutis v5.6 skeleton: one spine, one chain, crash-consistent audit, senses and actions,
+and an approval gate for anything not declared green.
 
 GOAL -> TASK -> EXECUTION -> STATE -> AUDIT in a single code path (run_once).
 Stdlib only. SQLite, hash-chained event ledger with an out-of-database anchor,
@@ -26,12 +27,20 @@ Systems so far:
         MAX_ATTEMPTS, after which the goal is parked.
   v5.5.1 a 5.4 state dir is migrated by a recorded no-op (schema shape identical) and a
         chained schema.migrated event, instead of being refused on the revision string.
+  v5.6  system 4, approval gate (DESIGN.md section 4): every registered action declares a
+        risk at registration (green, amber or red); an amber or red goal with no valid
+        approval is set to awaiting_approval, writes no task and no execution, and the
+        queue moves on. An approval lives in its own operator-owned store, is bound to one
+        goal by goal_sha256, expires (amber 24 h, red 1 h), is consumed by exactly one
+        execution, and is only valid when the approver principal differs from the worker's
+        recorded principal. Approvals are written only by core/operator_tool.py.
 """
 from __future__ import annotations
 
 import hashlib
 import json
 import os
+import pwd
 import re
 import sqlite3
 import subprocess
@@ -39,8 +48,11 @@ import sys
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
+from urllib.parse import quote
 
-SCHEMA_REVISION = "lequtis-os-kernel-5.5"
+SCHEMA_REVISION = "lequtis-os-kernel-5.6"
+RISKS = ("green", "amber", "red")
+EXPIRY_SECONDS = {"amber": 24 * 3600, "red": 3600}
 GENESIS = "0" * 64
 EVIDENCE_LABEL = "LOCAL PROOF, NOT LIVE VPS VERIFIED"
 MAX_ATTEMPTS = 3  # failed attempts of any kind (crashed, rejected, unsupported, error) before a goal is parked
@@ -79,6 +91,38 @@ def artifact_root() -> Path:
     return state_dir() / "artifacts"
 
 
+def approvals_path() -> Path:
+    """The operator-owned approvals store. Its own SQLite file, never created by init."""
+    root = os.environ.get("LEQUTIS_APPROVALS")
+    return Path(root) if root else state_dir() / "approvals.db"
+
+
+def os_principal() -> str:
+    """The OS user this process runs as, read from the OS, never from a CLI argument."""
+    uid = os.getuid()
+    try:
+        name = pwd.getpwuid(uid).pw_name
+    except KeyError:
+        name = str(uid)
+    return f"uid:{uid}:{name}"
+
+
+def _goal_sha256(agenda_id: str, title: str, action: str, risk: str, accept: dict) -> str:
+    """Binding hash of one goal: its id, title, action, risk and criterion, fixed at creation."""
+    return hashlib.sha256(canonical({"agenda_id": agenda_id, "title": title, "action": action,
+                                     "risk": risk, "accept": accept}).encode()).hexdigest()
+
+
+def _approvals_ro() -> sqlite3.Connection | None:
+    """Open the approvals store read-only. None when it does not exist (fail closed: no approval)."""
+    p = approvals_path()
+    if not p.is_file():
+        return None
+    conn = sqlite3.connect(f"file:{quote(str(p))}?mode=ro", uri=True, timeout=30)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
 def now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
@@ -101,6 +145,42 @@ def connect() -> sqlite3.Connection:
 
 
 SCHEMA = """
+CREATE TABLE IF NOT EXISTS identity (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS agenda (
+    id TEXT PRIMARY KEY, title TEXT NOT NULL, status TEXT NOT NULL,
+    idempotency_key TEXT UNIQUE, created TEXT NOT NULL, updated TEXT NOT NULL,
+    risk TEXT NOT NULL, action TEXT NOT NULL, goal_sha256 TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS tasks (
+    id TEXT PRIMARY KEY, agenda_id TEXT NOT NULL REFERENCES agenda(id),
+    idempotency_key TEXT UNIQUE NOT NULL, title TEXT NOT NULL, action TEXT NOT NULL,
+    status TEXT NOT NULL, payload TEXT NOT NULL, result TEXT, error TEXT,
+    created TEXT NOT NULL, updated TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS executions (
+    id TEXT PRIMARY KEY, task_id TEXT NOT NULL REFERENCES tasks(id),
+    agenda_id TEXT NOT NULL REFERENCES agenda(id), correlation_id TEXT UNIQUE NOT NULL,
+    status TEXT NOT NULL, artifact_relpath TEXT, verifier_challenge TEXT,
+    criterion_sha256 TEXT, worker_pid INTEGER, worker_start TEXT, worker_principal TEXT,
+    approval_id TEXT, verdict TEXT, reason TEXT, started TEXT NOT NULL, finished TEXT);
+CREATE TABLE IF NOT EXISTS memory_staging (
+    id TEXT PRIMARY KEY, execution_id TEXT NOT NULL, idempotency_key TEXT NOT NULL,
+    kind TEXT NOT NULL, content TEXT NOT NULL, created TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS verifier_observations (
+    id TEXT PRIMARY KEY, execution_id TEXT NOT NULL, correlation_id TEXT,
+    artifact_sha256 TEXT, verdict TEXT NOT NULL, reason TEXT NOT NULL,
+    verifier_pid INTEGER NOT NULL, worker_self_report_consulted INTEGER NOT NULL DEFAULT 0,
+    created TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS memory (
+    id TEXT PRIMARY KEY, idempotency_key TEXT UNIQUE, kind TEXT NOT NULL,
+    content TEXT NOT NULL, created TEXT NOT NULL, updated TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS events (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT, event_id TEXT UNIQUE NOT NULL,
+    ts TEXT NOT NULL, event_type TEXT NOT NULL, payload TEXT NOT NULL,
+    previous_hash TEXT NOT NULL, event_hash TEXT NOT NULL);
+"""
+
+# The schema as it stood at lequtis-os-kernel-5.5 (identical to 5.4). Kept so a state dir
+# labelled 5.4 or 5.5 can be recognised and carried forward by a recorded migration.
+SCHEMA_55 = """
 CREATE TABLE IF NOT EXISTS identity (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS agenda (
     id TEXT PRIMARY KEY, title TEXT NOT NULL, status TEXT NOT NULL,
@@ -165,27 +245,86 @@ def _sync_anchor() -> None:
 
 
 def _migrate_54_noop() -> None:
-    """Recorded no-op migration for a 5.4-labelled state dir whose schema shape already matches.
-    A migration must never bless a chain: it verifies against the existing anchor first and
-    refuses, leaving revision, chain and anchor untouched, unless the chain reproduces it."""
+    """Recorded no-op migration for a 5.4-labelled state dir whose schema shape has not moved.
+    Two cases: the true 5.4 shape (same as 5.5) is carried to 5.5 and then on to 5.6 by the
+    additive step; a 5.4 label on a database that already has the current 5.6 shape is carried
+    straight to 5.6 as one no-op. A migration must never bless a chain: it verifies against the
+    existing anchor first and refuses, leaving revision, chain and anchor untouched, unless the
+    chain reproduces it."""
     with connect() as db:
         names = {r["name"] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
         if "identity" not in names:
             return
         rev = db.execute("SELECT value FROM identity WHERE key='schema_revision'").fetchone()
-        if not (rev and rev["value"] == "lequtis-os-kernel-5.4" and _shape_matches(db)):
+        if not (rev and rev["value"] == "lequtis-os-kernel-5.4"):
             return
         from_rev = rev["value"]
+        if _shape_matches(db, SCHEMA_55):
+            to_rev = "lequtis-os-kernel-5.5"
+        elif _shape_matches(db, SCHEMA):
+            to_rev = SCHEMA_REVISION
+        else:
+            return  # not a shape we know: the guard in init() refuses it
     check = verify_chain()
     if not check.get("ok"):
         raise SystemExit(
             f"schema guard: migration refused, {check.get('reason')} "
             f"(events {check.get('events')}, anchor_events {check.get('anchor_events')}); "
-            "repair with 'verify' and an operator 'reanchor --operator' first")
+            "the chain does not reproduce the existing anchor. Investigate first: "
+            "'reanchor --operator' only heals a lagging anchor, never a truncated, edited or tampered chain")
     with connect() as db:
         db.execute("BEGIN IMMEDIATE")
-        _append_event(db, "schema.migrated", {"from": from_rev, "to": SCHEMA_REVISION,
+        _append_event(db, "schema.migrated", {"from": from_rev, "to": to_rev,
                                               "kind": "no-op", "schema_shape": "identical"})
+        db.execute("UPDATE identity SET value=? WHERE key='schema_revision'", (to_rev,))
+        db.execute("COMMIT")
+    _sync_anchor()
+
+
+def _migrate_55_additive() -> None:
+    """Additive migration 5.5 -> 5.6 (system 4): agenda gains risk, action, goal_sha256 and
+    executions gains worker_principal. Verifies the chain against the existing anchor first
+    and refuses untouched otherwise. Existing goals are backfilled from their title with the
+    action and risk their registry entry declares today; an action no longer registered is
+    recorded as amber (fail closed). One chained schema.migrated event, kind additive."""
+    with connect() as db:
+        names = {r["name"] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+        if "identity" not in names:
+            return
+        rev = db.execute("SELECT value FROM identity WHERE key='schema_revision'").fetchone()
+        if not (rev and rev["value"] == "lequtis-os-kernel-5.5"):
+            return
+        if not _shape_matches(db, SCHEMA_55):
+            raise SystemExit("schema guard: database is lequtis-os-kernel-5.5 but its shape is not the 5.5 schema; refusing to migrate")
+    check = verify_chain()
+    if not check.get("ok"):
+        raise SystemExit(
+            f"schema guard: migration refused, {check.get('reason')} "
+            f"(events {check.get('events')}, anchor_events {check.get('anchor_events')}); "
+            "the chain does not reproduce the existing anchor. Investigate first: "
+            "'reanchor --operator' only heals a lagging anchor, never a truncated, edited or tampered chain")
+    with connect() as db:
+        db.execute("BEGIN IMMEDIATE")
+        cols = {r["name"] for r in db.execute("PRAGMA table_info(agenda)")}
+        for col in ("risk", "action", "goal_sha256"):
+            if col not in cols:
+                db.execute(f"ALTER TABLE agenda ADD COLUMN {col} TEXT")
+        ecols = {r["name"] for r in db.execute("PRAGMA table_info(executions)")}
+        if "worker_principal" not in ecols:
+            db.execute("ALTER TABLE executions ADD COLUMN worker_principal TEXT")
+        if "approval_id" not in ecols:
+            db.execute("ALTER TABLE executions ADD COLUMN approval_id TEXT")
+        for row in db.execute("SELECT * FROM agenda WHERE goal_sha256 IS NULL OR risk IS NULL OR action IS NULL").fetchall():
+            action, args = _parse_action(row["title"])
+            spec = ACTIONS.get(action)
+            risk = action_risk(action) or "amber"
+            accept = spec["accept"](args) if spec else {"type": "unsupported"}
+            gsha = _goal_sha256(row["id"], row["title"], action, risk, accept)
+            db.execute("UPDATE agenda SET risk=?, action=?, goal_sha256=? WHERE id=?", (risk, action, gsha, row["id"]))
+        _append_event(db, "schema.migrated", {"from": "lequtis-os-kernel-5.5", "to": SCHEMA_REVISION,
+                                              "kind": "additive",
+                                              "added": ["agenda.risk", "agenda.action", "agenda.goal_sha256",
+                                                        "executions.worker_principal", "executions.approval_id"]})
         db.execute("UPDATE identity SET value=? WHERE key='schema_revision'", (SCHEMA_REVISION,))
         db.execute("COMMIT")
     _sync_anchor()
@@ -193,12 +332,15 @@ def _migrate_54_noop() -> None:
 
 def init() -> dict:
     _migrate_54_noop()
+    _migrate_55_additive()
     with connect() as db:
         names = {r["name"] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
         if "identity" in names:
             rev = db.execute("SELECT value FROM identity WHERE key='schema_revision'").fetchone()
             if rev and rev["value"] != SCHEMA_REVISION:
                 raise SystemExit(f"schema guard: database is {rev['value']}, not {SCHEMA_REVISION}")
+            if rev and rev["value"] == SCHEMA_REVISION and not _shape_matches(db, SCHEMA):
+                raise SystemExit(f"schema guard: database is {SCHEMA_REVISION} but its shape is not the 5.6 schema; refusing to open it (an earlier 5.6 draft had no executions.approval_id)")
         db.executescript(SCHEMA)
         cols = {r["name"] for r in db.execute("PRAGMA table_info(executions)")}
         if "worker_start" not in cols:
@@ -224,12 +366,12 @@ def _schema_shape(db: sqlite3.Connection) -> dict:
     return {t: sorted(r["name"] for r in db.execute(f"PRAGMA table_info({t})")) for t in tables}
 
 
-def _shape_matches(db: sqlite3.Connection) -> bool:
-    """True when the on-disk schema has exactly the tables and columns SCHEMA defines."""
+def _shape_matches(db: sqlite3.Connection, ref_schema: str | None = None) -> bool:
+    """True when the on-disk schema has exactly the tables and columns ref_schema defines."""
     ref = sqlite3.connect(":memory:")
     ref.row_factory = sqlite3.Row
     try:
-        ref.executescript(SCHEMA)
+        ref.executescript(ref_schema or SCHEMA)
         return _schema_shape(ref) == _schema_shape(db)
     finally:
         ref.close()
@@ -279,14 +421,57 @@ def _anchor_relation(rows, anchor: dict) -> str:
     return "ok" if n == len(rows) else "anchor_behind"
 
 
+def _approval_chain_check(rows) -> tuple[str | None, str | None]:
+    """Chain-level rules for approvals, keyed on approval_id (Oracle, rule 7): every
+    approval.consumed must name an approval_id that has a chained approval.recorded with the
+    same agenda_id and goal_sha256, and no approval_id may be consumed more than once. A goal
+    may legitimately consume two different approvals (a rejected attempt then an approved
+    retry), so the count is per approval_id, never per agenda_id. Returns (reason,
+    approval_id) or (None, None)."""
+    recorded, seen = {}, {}
+    for r in rows:
+        if r["event_type"] == "approval.recorded":
+            p = json.loads(r["payload"])
+            if p.get("approval_id"):
+                recorded[p["approval_id"]] = p
+        elif r["event_type"] == "approval.consumed":
+            p = json.loads(r["payload"])
+            aid = p.get("approval_id")
+            seen[aid] = seen.get(aid, 0) + 1
+            rec = recorded.get(aid)
+            if rec is None or rec.get("agenda_id") != p.get("agenda_id") or rec.get("goal_sha256") != p.get("goal_sha256"):
+                return "approval_unrecorded", aid
+    for aid, n in seen.items():
+        if n > 1:
+            return "approval_replay", aid
+    return None, None
+
+
+def _approval_execution_check(db: sqlite3.Connection) -> tuple[str | None, str | None]:
+    """One approval_id may be carried by at most one executions row: a second row carrying
+    an already-consumed approval_id is a replay, even if the chain shows one consumption."""
+    try:
+        row = db.execute("SELECT approval_id FROM executions WHERE approval_id IS NOT NULL "
+                         "GROUP BY approval_id HAVING COUNT(*) > 1 LIMIT 1").fetchone()
+    except sqlite3.OperationalError:
+        return None, None  # pre-5.6 shape (checked during migration): no approval_id column yet
+    return ("approval_replay", row["approval_id"]) if row else (None, None)
+
+
 def verify_chain() -> dict:
     if not db_path().exists():
         return {"ok": False, "reason": "no_database", "events": 0}
     with connect() as db:
         rows = db.execute("SELECT * FROM events ORDER BY seq").fetchall()
+        exec_reason, exec_aid = _approval_execution_check(db)
     tip, broken = _chain_check(rows)
     if broken is not None:
         return {"ok": False, "events": len(rows), "broken_at": broken, "reason": "hash_mismatch"}
+    areason, aid = _approval_chain_check(rows)
+    if areason is not None:
+        return {"ok": False, "events": len(rows), "tip": tip, "reason": areason, "approval_id": aid}
+    if exec_reason is not None:
+        return {"ok": False, "events": len(rows), "tip": tip, "reason": exec_reason, "approval_id": exec_aid}
     anchor = _read_anchor()
     if anchor is None:
         return {"ok": False, "events": len(rows), "tip": tip, "reason": "anchor_missing"}
@@ -305,9 +490,17 @@ def reanchor(operator: bool = False, reason: str | None = None) -> dict:
         return {"ok": False, "reason": "no_database"}
     with connect() as db:
         rows = db.execute("SELECT * FROM events ORDER BY seq").fetchall()
+        exec_reason, exec_aid = _approval_execution_check(db)
     tip, broken = _chain_check(rows)
     if broken is not None:
         return {"ok": False, "reason": "hash_mismatch", "broken_at": broken}
+    # The same approval rules as verify: reanchor must never bless a replay or a consumption
+    # with no recorded approval.
+    areason, aid = _approval_chain_check(rows)
+    if areason is not None:
+        return {"ok": False, "reason": areason, "approval_id": aid}
+    if exec_reason is not None:
+        return {"ok": False, "reason": exec_reason, "approval_id": exec_aid}
     anchor = _read_anchor()
     if anchor is None:
         return {"ok": False, "reason": "anchor_missing_requires_operator"}
@@ -343,9 +536,15 @@ def add_goal(title: str, key: str | None = None) -> dict:
             db.execute("COMMIT")
             return {"status": "exists", "id": row["id"], "title": row["title"]}
         gid, ts = str(uuid.uuid4()), now()
-        db.execute("INSERT INTO agenda(id,title,status,idempotency_key,created,updated) VALUES (?,?,?,?,?,?)",
-                   (gid, title, "open", key, ts, ts))
-        _append_event(db, "goal.created", {"agenda_id": gid, "title": title, "key": key})
+        action, args = _parse_action(title)
+        spec = ACTIONS.get(action)
+        risk = action_risk(action) or "amber"  # unknown or undeclared: fail closed
+        accept = spec["accept"](args) if spec else {"type": "unsupported"}
+        gsha = _goal_sha256(gid, title, action, risk, accept)
+        db.execute("INSERT INTO agenda(id,title,status,idempotency_key,created,updated,risk,action,goal_sha256) VALUES (?,?,?,?,?,?,?,?,?)",
+                   (gid, title, "open", key, ts, ts, risk, action, gsha))
+        _append_event(db, "goal.created", {"agenda_id": gid, "title": title, "key": key,
+                                           "action": action, "risk": risk, "goal_sha256": gsha})
         db.execute("COMMIT")
     _sync_anchor()
     return {"status": "created", "id": gid, "title": title}
@@ -448,6 +647,26 @@ ACTIONS = {
     "recall": {"parse": _parse_recall, "act": _act_recall, "accept": _accept_recall},
 }
 
+# Risk is declared per registered action, never guessed from the goal's wording. An action
+# present in ACTIONS but absent here is treated as amber (fail closed). `remember:` is green
+# under the recorded ruling (DESIGN.md section 4, option b): local, reversible, inside the state
+# directory; memory stays host-local and only recall may read it; it becomes amber at the
+# recorded decision point (a second OS principal exists, or a redaction rule is added).
+ACTION_RISK = {
+    "remember": "green",
+    "note": "green",
+    "recall": "green",
+}
+
+
+def action_risk(action: str) -> str | None:
+    """Declared risk of a registered action; None when the action is not registered.
+    A registered action with no declared (or an unknown) risk is amber, fail closed."""
+    if action not in ACTIONS:
+        return None
+    declared = ACTION_RISK.get(action)
+    return declared if declared in RISKS else "amber"
+
 
 def _parse_action(title: str) -> tuple[str, dict]:
     """Return (action, args). External verbs are refused here, before any act, whatever
@@ -520,35 +739,156 @@ def recover() -> dict:
     return {"recovered": recovered}
 
 
+def _recorded_approvals(db: sqlite3.Connection) -> dict:
+    """approval_id -> payload of its chained approval.recorded event. The store is only the
+    operator's declaration; an approval counts only if the chain says it was recorded."""
+    out = {}
+    for r in db.execute("SELECT payload FROM events WHERE event_type='approval.recorded' ORDER BY seq").fetchall():
+        p = json.loads(r["payload"])
+        if p.get("approval_id"):
+            out[p["approval_id"]] = p
+    return out
+
+
+def _consumed_approval_ids(db: sqlite3.Connection) -> set:
+    """Approvals already consumed: any execution row carries the approval_id (whatever its
+    later status). Consumption lives in the main DB, never in the operator's store."""
+    return {r["approval_id"] for r in db.execute(
+        "SELECT DISTINCT approval_id FROM executions WHERE approval_id IS NOT NULL").fetchall()}
+
+
+def _approval_refusal(ap: dict, goal_sha: str, action: str, risk: str, worker: str, now_ts: str,
+                      recorded: dict | None = None, consumed: set | None = None) -> str | None:
+    """None when this approval is valid for this goal and worker, else the refusal reason."""
+    if ap["id"] in (consumed or set()) or ap.get("consumed_execution_id"):
+        return "approval_already_consumed"
+    if recorded is not None:
+        rec = recorded.get(ap["id"])
+        # the row must be the one the operator recorded: same id, goal hash, agenda and approver
+        if (rec is None or rec.get("goal_sha256") != ap.get("goal_sha256")
+                or rec.get("agenda_id") != ap.get("agenda_id")
+                or rec.get("approver_principal") != ap.get("approver_principal")):
+            return "approval_unrecorded"
+    if ap.get("expires", "") <= now_ts:
+        return "approval_expired"
+    if ap.get("goal_sha256") != goal_sha or ap.get("action") != action or ap.get("risk") != risk:
+        return "approval_goal_mismatch"
+    if ap.get("approver_principal") == worker:
+        return "approval_same_principal"
+    return None
+
+
+def _last_refusal_is(approval_id: str, reason: str) -> bool:
+    """True when the latest approval.refused event already records this refusal (no spam)."""
+    with connect() as db:
+        row = db.execute("SELECT payload FROM events WHERE event_type='approval.refused' ORDER BY seq DESC LIMIT 1").fetchone()
+    if not row:
+        return False
+    p = json.loads(row["payload"])
+    return p.get("approval_id") == approval_id and p.get("reason") == reason
+
+
 def run_once() -> dict:
-    """The one spine. Claims the next open goal, writes task and execution rows,
-    seals the criterion, acts (staging, or a read-only observation) into an artifact,
-    verifies in a separate process, and promotes state only on acceptance. State and
-    audit events share one transaction."""
+    """The one spine. Claims the next open goal whose gate allows it, writes task and execution
+    rows, seals the criterion, acts (staging, or a read-only observation) into an artifact,
+    verifies in a separate process, and promotes state only on acceptance. State and audit
+    events share one transaction. An amber or red goal without a valid approval is set to
+    awaiting_approval: no task, no execution, and the queue moves on."""
     init()
     recover()
     corr = str(uuid.uuid4())
+    gated = None
+    claimed = None
     with connect() as db:
         db.execute("BEGIN IMMEDIATE")
-        g = db.execute("SELECT * FROM agenda WHERE status='open' ORDER BY created, id LIMIT 1").fetchone()
-        if g is None:
+        worker = os_principal()
+        ts = now()
+        recorded_aps = _recorded_approvals(db)
+        consumed_aps = _consumed_approval_ids(db)
+        for g in db.execute("SELECT * FROM agenda WHERE status='open' ORDER BY created, id").fetchall():
+            action, args = _parse_action(g["title"])
+            spec = ACTIONS.get(action)
+            # Unregistered or refused (e.g. an external verb) has no risk: it is claimed below
+            # only to be parked as unsupported_action, as before. A registered action with no
+            # declared risk is amber, fail closed.
+            risk = action_risk(action)
+            accept = spec["accept"](args) if spec else {"type": "unsupported"}
+            gsha = _goal_sha256(g["id"], g["title"], action, risk or "amber", accept)
+            approval = None
+            if risk in ("amber", "red"):
+                aps = []
+                conn = _approvals_ro()
+                if conn is not None:
+                    try:
+                        aps = [dict(r) for r in conn.execute(
+                            "SELECT * FROM approvals WHERE agenda_id=? ORDER BY created, id", (g["id"],)).fetchall()]
+                    except sqlite3.OperationalError:
+                        aps = []  # unreadable store: fail closed, no approval
+                    finally:
+                        conn.close()
+                refusal = None
+                for ap in aps:
+                    why = _approval_refusal(ap, gsha, action, risk, worker, ts, recorded_aps, consumed_aps)
+                    if why is None:
+                        approval = ap
+                        break
+                    if refusal is None:
+                        refusal = (ap, why)
+                if approval is None:
+                    if refusal is not None:
+                        ap, why = refusal
+                        db.execute("UPDATE agenda SET status='awaiting_approval', updated=? WHERE id=? AND status='open'",
+                                   (ts, g["id"]))
+                        if not _last_refusal_is(ap["id"], why):
+                            _append_event(db, "approval.refused", {"approval_id": ap["id"], "agenda_id": g["id"],
+                                                                    "goal_sha256": gsha, "reason": why,
+                                                                    "approver_principal": ap["approver_principal"],
+                                                                    "worker_principal": worker})
+                        if gated is None:
+                            gated = {"status": "awaiting_approval", "agenda_id": g["id"], "risk": risk,
+                                     "reason": why, "evidence_label": EVIDENCE_LABEL}
+                    else:
+                        db.execute("UPDATE agenda SET status='awaiting_approval', updated=? WHERE id=? AND status='open'",
+                                   (ts, g["id"]))
+                        _append_event(db, "goal.awaiting_approval", {"agenda_id": g["id"], "goal_sha256": gsha,
+                                                                      "risk": risk, "action": action})
+                        if gated is None:
+                            gated = {"status": "awaiting_approval", "agenda_id": g["id"], "risk": risk,
+                                     "goal_sha256": gsha, "evidence_label": EVIDENCE_LABEL}
+                    continue
+            claimed = (g, action, args, spec, risk, accept, gsha, approval)
+            break
+        if claimed is None:
             db.execute("COMMIT")
+            if gated is not None:
+                _sync_anchor()  # the awaiting/refused events are chained; keep the anchor with them
+                return gated
             return {"status": "idle", "evidence_label": EVIDENCE_LABEL}
-        action, args = _parse_action(g["title"])
-        spec = ACTIONS.get(action)
-        task_id, exec_id, ts = str(uuid.uuid4()), str(uuid.uuid4()), now()
+        g, action, args, spec, risk, accept, gsha, approval = claimed
+        task_id, exec_id = str(uuid.uuid4()), str(uuid.uuid4())
         tkey = f"{g['id']}:attempt:{uuid.uuid4().hex[:8]}"
-        accept = spec["accept"](args) if spec else {"type": "unsupported"}
         payload = {"text": args.get("text", g["title"]), "accept": accept}
         if spec is None:
             payload["raw"] = g["title"]
         csha = seal(accept)
         db.execute("INSERT INTO tasks(id,agenda_id,idempotency_key,title,action,status,payload,created,updated) VALUES (?,?,?,?,?,?,?,?,?)",
                    (task_id, g["id"], tkey, g["title"], action, "running", json.dumps(payload, sort_keys=True), ts, ts))
-        db.execute("INSERT INTO executions(id,task_id,agenda_id,correlation_id,status,criterion_sha256,worker_pid,worker_start,started) VALUES (?,?,?,?,?,?,?,?,?)",
-                   (exec_id, task_id, g["id"], corr, "running", csha, os.getpid(), _proc_start(os.getpid()), ts))
+        db.execute("INSERT INTO executions(id,task_id,agenda_id,correlation_id,status,criterion_sha256,worker_pid,worker_start,worker_principal,approval_id,started) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                   (exec_id, task_id, g["id"], corr, "running", csha, os.getpid(), _proc_start(os.getpid()), worker,
+                    approval["id"] if approval is not None else None, ts))
         db.execute("UPDATE agenda SET status='running', updated=? WHERE id=?", (ts, g["id"]))
-        _append_event(db, "goal.claimed", {"agenda_id": g["id"], "correlation_id": corr, "execution_id": exec_id})
+        claimed_payload = {"agenda_id": g["id"], "correlation_id": corr, "execution_id": exec_id, "risk": risk}
+        if approval is not None:
+            claimed_payload["approval_id"] = approval["id"]
+        _append_event(db, "goal.claimed", claimed_payload)
+        if approval is not None:
+            # Consumption lives in the main DB: the execution row above carries approval_id and
+            # the chain records approval.consumed in the same transaction. The kernel never
+            # writes to the operator's store (it holds only a read-only handle).
+            _append_event(db, "approval.consumed", {"approval_id": approval["id"], "agenda_id": g["id"],
+                                                    "execution_id": exec_id, "goal_sha256": gsha,
+                                                    "approver_principal": approval["approver_principal"],
+                                                    "worker_principal": worker})
         _append_event(db, "criterion.sealed", {"execution_id": exec_id, "correlation_id": corr, "criterion_sha256": csha})
         _append_event(db, "task.created", {"task_id": task_id, "action": action, "correlation_id": corr})
         _append_event(db, "execution.started", {"execution_id": exec_id, "task_id": task_id, "correlation_id": corr})
@@ -682,7 +1022,38 @@ def status() -> dict:
     with connect() as db:
         counts = {t: db.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0]
                   for t in ("agenda", "tasks", "executions", "memory", "memory_staging", "events", "verifier_observations")}
-        goals = [dict(r) for r in db.execute("SELECT title,status FROM agenda ORDER BY created")]
+        rows = db.execute("SELECT * FROM agenda ORDER BY created").fetchall()
+        recorded_aps = _recorded_approvals(db)
+        consumed_aps = _consumed_approval_ids(db)
+    ts = now()
+    aps = []
+    conn = _approvals_ro()
+    if conn is not None:
+        try:
+            aps = [dict(r) for r in conn.execute("SELECT * FROM approvals").fetchall()]
+        except sqlite3.OperationalError:
+            aps = []
+        finally:
+            conn.close()
+    goals = []
+    worker = os_principal()
+    for r in rows:
+        created = datetime.strptime(r["created"], "%Y-%m-%dT%H:%M:%S.%fZ").replace(tzinfo=timezone.utc)
+        age = int((datetime.strptime(ts, "%Y-%m-%dT%H:%M:%S.%fZ").replace(tzinfo=timezone.utc) - created).total_seconds())
+        # the kernel's own inputs and validity rule: action, risk and goal hash are recomputed
+        # from the live title exactly as run_once does, so status never shows an approval as
+        # usable when run_once would refuse it (title edited, same principal, recorded
+        # mismatch, expired, consumed)
+        action, args = _parse_action(r["title"])
+        spec = ACTIONS.get(action)
+        risk = action_risk(action)
+        accept = spec["accept"](args) if spec else {"type": "unsupported"}
+        gsha = _goal_sha256(r["id"], r["title"], action, risk or "amber", accept)
+        on_file = risk in ("amber", "red") and any(
+            _approval_refusal(a, gsha, action, risk, worker, ts, recorded_aps, consumed_aps) is None
+            for a in aps if a["agenda_id"] == r["id"])
+        goals.append({"id": r["id"], "title": r["title"], "status": r["status"], "risk": r["risk"],
+                      "action": r["action"], "age_seconds": max(age, 0), "approval_on_file": on_file})
     return {"initialised": True, "schema": SCHEMA_REVISION, "counts": counts, "goals": goals, "chain": verify_chain()}
 
 
@@ -715,7 +1086,8 @@ def main(argv: list[str]) -> int:
     elif cmd == "recover":
         print(json.dumps(recover(), indent=2))
     else:
-        print("usage: lequtis.py init | goal <title> | run-once | status | verify | reanchor [--operator --reason <text>] | recover", file=sys.stderr)
+        print("usage: lequtis.py init | goal <title> | run-once | status | verify | reanchor [--operator --reason <text>] | recover"
+              "   (approvals are recorded only by core/operator_tool.py approve <agenda_id> --reason <text>)", file=sys.stderr)
         return 2
     return 0
 

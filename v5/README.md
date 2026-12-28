@@ -1,4 +1,4 @@
-# LeQutis v5.5.2 — skeleton with senses and actions
+# LeQutis v5.6 — skeleton with senses, actions and an approval gate
 
 Built like a human: skeleton first, then systems added one at a time.
 This is the skeleton only. Each later system plugs into it without changing the spine.
@@ -9,7 +9,7 @@ This is the skeleton only. Each later system plugs into it without changing the 
 
 `run_once()` is the only way work happens:
 
-1. **Goal** — claims the oldest `open` row in `agenda`.
+1. **Goal** — claims the oldest `open` row in `agenda` whose risk is Green, or whose Amber/Red goal has a valid approval on file (see the approval gate below).
 2. **Task** — writes a `tasks` row whose payload fixes the acceptance criterion *before* any work.
 3. **Execution** — writes an `executions` row with a fresh `correlation_id`, performs the one
    supported action, writes an artifact (`O_CREAT|O_EXCL|O_NOFOLLOW`, mode 0600) and a one-time
@@ -23,8 +23,9 @@ This is the skeleton only. Each later system plugs into it without changing the 
    deleted, nothing reaches memory, and the goal returns to `open` while it is under the
    attempt cap (3 failed attempts of any kind park the goal).
 5. **Audit** — every step appends to a SHA-256 hash-chained `events` table
-   (`goal.created`, `goal.claimed`, `task.created`, `execution.started`, `execution.acted`,
-   `execution.verified`, `state.updated`, `audit.closed`, or `execution.failed`), plus `criterion.sealed` at claim time.
+   (`goal.created`, `goal.claimed`, `goal.awaiting_approval`, `task.created`, `execution.started`, `execution.acted`,
+   `execution.verified`, `state.updated`, `audit.closed`, `approval.recorded`, `approval.consumed`, `approval.refused`,
+   `schema.migrated`, or `execution.failed`), plus `criterion.sealed` at claim time.
    The chain tip is also anchored in `anchor.json` outside the database, so truncation fails `verify`.
 
 ## Supported actions (system 3, v5.5)
@@ -37,15 +38,54 @@ This is the skeleton only. Each later system plugs into it without changing the 
 - External verbs (`send`, `email`, `buy`, `order`, `pay`, `call`, `post`, `delete`, `publish`,
   `upload`, `transfer`, `book`, `subscribe`, `deploy`, `run`, ...) are refused by parse before
   any act: goal `parked`, no staging, no artifact, `execution.failed` carries
-  `refused: external_side_effect` and the verb. They stay refused until the approval gate exists.
+  `refused: external_side_effect` and the verb. The approval gate (below) does not change that: an external
+  verb is still not a registered action, so it never runs.
 - Anything else fails closed and is **parked**: task `failed`, execution `failed`, goal `parked`,
   no memory row, and the next open goal runs (no head-of-line blocking).
+## Approval gate (system 4, v5.6)
+Every registered action declares a risk at registration, in the `ACTION_RISK` table beside `ACTIONS`
+(Green: `remember`, `note`, `recall`; anything registered without a declared risk is treated as Amber,
+fail closed). Amber is messages, spend, bookings, memory writes; Red is legal, tax, health, identity,
+contracts, large spend, deletion. A goal's `action`, `risk` and `goal_sha256`
+(`sha256(canonical({agenda_id, title, action, risk, accept}))`) are sealed into the `agenda` row and its
+`goal.created` event at creation time; the registry's risk, not the stored row, decides the gate.
+
+`run_once()` never claims an Amber or Red goal without a valid approval. It marks the goal
+`awaiting_approval`, appends `goal.awaiting_approval` (or `approval.refused` when an approval on file is
+bad), writes no task and no execution, and moves on to the next open goal; the refused approval does not
+count toward the attempt cap. An approval is valid only if it is for the same `agenda_id`, its
+`goal_sha256`, `action` and `risk` equal the sealed ones, it is not expired, it is not consumed, and the
+approver's OS principal differs from the worker's recorded principal. Refusal reasons:
+`approval_goal_mismatch`, `approval_expired`, `approval_already_consumed`, `approval_same_principal`,
+`approval_unrecorded`.
+An approval is valid only if its id appears in a chained `approval.recorded` event with the same
+`goal_sha256`, agenda and approver (otherwise `approval_unrecorded`): the store is the operator's
+declaration, the chain is the record. Consumption lives in the main database: a valid approval is
+recorded as `executions.approval_id` in the same transaction as `goal.claimed`, with an
+`approval.consumed` event; the kernel holds only a read-only handle on the approvals store and never
+writes to it. Consumed means any `executions` row carries that `approval_id` (or, legacy,
+`approvals.consumed_execution_id` is set). Each execution records `worker_principal` (`uid:<uid>:<name>`).
+`verify` keys on `approval_id`: it fails `approval_unrecorded` when an `approval.consumed` names an
+approval with no `approval.recorded` of the same `agenda_id` and `goal_sha256`, and `approval_replay`
+when one `approval_id` is consumed more than once or carried by two `executions` rows. One goal may
+legitimately consume two different approvals (a rejected attempt, then an approved retry). `reanchor`
+applies the same approval checks before it moves the anchor.
+
+Approvals live in their own operator-owned store, `approvals.db` (default `LEQUTIS_STATE/approvals.db`,
+override with `LEQUTIS_APPROVALS`), never created by `init`. Only `core/operator_tool.py` writes to it:
+    python3 core/operator_tool.py approve <agenda_id> --reason <text> [--hours N] [--longer-reason <text>] [--by <name>]
+It refuses a blank reason, a green action ("green action needs no approval"), an unregistered action, a
+goal whose stored row no longer matches its sealed hash, and an expiry longer than the default without a
+recorded reason. Default expiry: Amber 24 h, Red 1 h; shorter is allowed. Approving a goal that was
+`awaiting_approval` returns it to `open`. `status` lists every goal with its risk and whether an approval
+is on file. On a single-user host the operator and the worker share one OS principal, so a real approval is
+refused as `approval_same_principal`; the gate becomes a real separation only when the approver runs as a
+different OS principal (the tests inject one to prove the positive path).
 
 ## Run it
 
-    cd /workspace/lequtis_v5
-    python3 -m unittest discover -s tests -v          # 42 tests
-    export LEQUTIS_STATE=/tmp/lequtis-demo
+    python3 -m unittest discover -s tests -v          # 86 tests, from the repository root
+    export LEQUTIS_STATE="$HOME/lequtis-demo"
     python3 core/lequtis.py init
     python3 core/lequtis.py goal "remember: the sky is blue"
     python3 core/lequtis.py run-once                  # exit 0 on succeeded/idle, 1 on failed
@@ -55,12 +95,16 @@ This is the skeleton only. Each later system plugs into it without changing the 
     python3 core/lequtis.py recover                  # close runs whose worker died
 
 Environment: `LEQUTIS_STATE` (default `~/.lequtis`); SQLite database `lequtis.db`,
-artifacts in `artifacts/`. Schema revision `lequtis-os-kernel-5.5`. A `lequtis-os-kernel-5.4`
-state directory is migrated on `init` by a recorded no-op (the schema shape is identical): a
-chained `schema.migrated` event is appended and the revision string is updated, but only after
-`verify` reproduces the existing anchor: a truncated, edited or re-anchored chain is refused by
-the migration and left untouched for the operator (`reanchor --operator`). Any other
-mismatched revision is refused by the guard.
+artifacts in `artifacts/`. Schema revision `lequtis-os-kernel-5.6`. A `lequtis-os-kernel-5.5`
+state directory is migrated on `init` by a recorded additive migration: columns `agenda.risk`,
+`agenda.action`, `agenda.goal_sha256`, `executions.worker_principal` and `executions.approval_id` are added, existing goals are
+backfilled from their titles using the current registry risk (unknown verbs become Amber), a chained
+`schema.migrated` (`kind: additive`) event is appended and the revision is updated. A
+`lequtis-os-kernel-5.4` state directory is migrated by a recorded no-op (identical shape to 5.5) and
+then the additive step. Every migration runs only after `verify` reproduces the existing anchor: a
+truncated, edited or re-anchored chain is refused by the migration and left untouched for the operator
+(`reanchor --operator`). Any other mismatched revision is refused by the guard, and so is a database
+labelled `lequtis-os-kernel-5.6` whose shape is not the 5.6 schema.
 
 `status` on a state directory that does not exist creates nothing. Python 3 stdlib only.
 
@@ -69,12 +113,12 @@ mismatched revision is refused by the guard.
 | System | What it adds | State |
 |---|---|---|
 | Senses / actions | action registry; `remember:`, `note <label>:`, `recall:`; external verbs refused before any act (v5.5) | built (Kimi K3) |
-| Approval gate | risk declared per action; Amber/Red needs a recorded approval from a different principal (DESIGN.md §4) | next; design folded into DESIGN.md |
+| Approval gate | risk declared per action; Amber/Red needs a recorded approval from a different principal; operator-owned approvals store; expiry; one-time consumption (v5.6, DESIGN.md §4) | built (Kimi K3); follow-up delivered, awaiting Q review and Alan's GO |
 | Gate trust fixes | fail-closed PR gate, reviewer-author check | not built |
 | Recovery | single-transaction state+events, anchor lag vs tamper, operator-gated re-anchor, pid-start liveness, attempt cap over crashes/rejections/errors (v5.4.2) | built; backup/restore not built |
 | Review | nightly self-review over `events` | not built |
 
-v5.4 also checks worker pid start time against pid reuse. v5.4.2 counts every failed attempt (crashed, rejected, unsupported, error) and parks a goal after 3, and `init` refuses to relabel a mismatched schema revision. v5.5 adds the action registry, two new actions and one read-only sense; each criterion is deterministic and computed by the separate verifier.
+v5.6 adds the approval gate and the additive schema migration; see docs/system4_notes.md. v5.4 also checks worker pid start time against pid reuse. v5.4.2 counts every failed attempt (crashed, rejected, unsupported, error) and parks a goal after 3, and `init` refuses to relabel a mismatched schema revision. v5.5 adds the action registry, two new actions and one read-only sense; each criterion is deterministic and computed by the separate verifier.
 
 ## Threat model
 
