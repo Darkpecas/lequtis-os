@@ -51,7 +51,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import quote
 
-SCHEMA_REVISION = "lequtis-os-kernel-5.6"
+SCHEMA_REVISION = "lequtis-os-kernel-5.7"
 RISKS = ("green", "amber", "red")
 EXPIRY_SECONDS = {"amber": 24 * 3600, "red": 3600}
 GENESIS = "0" * 64
@@ -146,6 +146,44 @@ def connect() -> sqlite3.Connection:
 
 
 SCHEMA = """
+CREATE TABLE IF NOT EXISTS identity (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS agenda (
+    id TEXT PRIMARY KEY, title TEXT NOT NULL, status TEXT NOT NULL,
+    idempotency_key TEXT UNIQUE, created TEXT NOT NULL, updated TEXT NOT NULL,
+    risk TEXT NOT NULL, action TEXT NOT NULL, goal_sha256 TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS tasks (
+    id TEXT PRIMARY KEY, agenda_id TEXT NOT NULL REFERENCES agenda(id),
+    idempotency_key TEXT UNIQUE NOT NULL, title TEXT NOT NULL, action TEXT NOT NULL,
+    status TEXT NOT NULL, payload TEXT NOT NULL, result TEXT, error TEXT,
+    created TEXT NOT NULL, updated TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS executions (
+    id TEXT PRIMARY KEY, task_id TEXT NOT NULL REFERENCES tasks(id),
+    agenda_id TEXT NOT NULL REFERENCES agenda(id), correlation_id TEXT UNIQUE NOT NULL,
+    status TEXT NOT NULL, artifact_relpath TEXT, verifier_challenge TEXT,
+    criterion_sha256 TEXT, worker_pid INTEGER, worker_start TEXT, worker_principal TEXT,
+    approval_id TEXT, verdict TEXT, reason TEXT, started TEXT NOT NULL, finished TEXT);
+CREATE TABLE IF NOT EXISTS memory_staging (
+    id TEXT PRIMARY KEY, execution_id TEXT NOT NULL, idempotency_key TEXT NOT NULL,
+    kind TEXT NOT NULL, content TEXT NOT NULL, created TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS verifier_observations (
+    id TEXT PRIMARY KEY, execution_id TEXT NOT NULL, correlation_id TEXT,
+    artifact_sha256 TEXT, verdict TEXT NOT NULL, reason TEXT NOT NULL,
+    verifier_pid INTEGER NOT NULL, worker_self_report_consulted INTEGER NOT NULL DEFAULT 0,
+    created TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS memory (
+    id TEXT PRIMARY KEY, idempotency_key TEXT UNIQUE, kind TEXT NOT NULL,
+    content TEXT NOT NULL, created TEXT NOT NULL, updated TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'active', superseded_by TEXT, content_sha256 TEXT);
+CREATE TABLE IF NOT EXISTS events (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT, event_id TEXT UNIQUE NOT NULL,
+    ts TEXT NOT NULL, event_type TEXT NOT NULL, payload TEXT NOT NULL,
+    previous_hash TEXT NOT NULL, event_hash TEXT NOT NULL);
+"""
+
+# The schema as it stood at lequtis-os-kernel-5.6 (system 4/5): the 5.7 shape without the
+# memory lifecycle columns. Kept so a state dir labelled 5.6 can be recognised and carried
+# forward by the additive 5.6 -> 5.7 migration.
+SCHEMA_56 = """
 CREATE TABLE IF NOT EXISTS identity (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS agenda (
     id TEXT PRIMARY KEY, title TEXT NOT NULL, status TEXT NOT NULL,
@@ -361,6 +399,8 @@ def _migrate_54_noop() -> None:
         from_rev = rev["value"]
         if _shape_matches(db, SCHEMA_55):
             to_rev = "lequtis-os-kernel-5.5"
+        elif _shape_matches(db, SCHEMA_56):
+            to_rev = "lequtis-os-kernel-5.6"
         elif _shape_matches(db, SCHEMA):
             to_rev = SCHEMA_REVISION
         else:
@@ -421,10 +461,55 @@ def _migrate_55_additive() -> None:
             accept = spec["accept"](args) if spec else {"type": "unsupported"}
             gsha = _goal_sha256(row["id"], row["title"], action, risk, accept)
             db.execute("UPDATE agenda SET risk=?, action=?, goal_sha256=? WHERE id=?", (risk, action, gsha, row["id"]))
-        _append_event(db, "schema.migrated", {"from": "lequtis-os-kernel-5.5", "to": SCHEMA_REVISION,
+        _append_event(db, "schema.migrated", {"from": "lequtis-os-kernel-5.5", "to": "lequtis-os-kernel-5.6",
                                               "kind": "additive",
                                               "added": ["agenda.risk", "agenda.action", "agenda.goal_sha256",
                                                         "executions.worker_principal", "executions.approval_id"]})
+        db.execute("UPDATE identity SET value='lequtis-os-kernel-5.6' WHERE key='schema_revision'")
+        db.execute("COMMIT")
+    _sync_anchor()
+
+
+def _migrate_56_additive() -> None:
+    """Additive migration 5.6 -> 5.7 (system 6, memory): memory gains status (active by
+    default), superseded_by and content_sha256. Verifies the chain against the existing anchor
+    first and refuses untouched otherwise. Existing rows are backfilled active with the hash
+    of their stored content (they predate the memory.* events, so verify accepts them as
+    backfilled active rows). One chained schema.migrated event, kind additive."""
+    with connect() as db:
+        names = {r["name"] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+        if "identity" not in names:
+            return
+        rev = db.execute("SELECT value FROM identity WHERE key='schema_revision'").fetchone()
+        if not (rev and rev["value"] == "lequtis-os-kernel-5.6"):
+            return
+        if not _shape_matches(db, SCHEMA_56):
+            raise SystemExit("schema guard: database is lequtis-os-kernel-5.6 but its shape is not the 5.6 schema; refusing to migrate")
+    check = verify_chain()
+    if not check.get("ok"):
+        raise SystemExit(
+            f"schema guard: migration refused, {check.get('reason')} "
+            f"(events {check.get('events')}, anchor_events {check.get('anchor_events')}); "
+            "the chain does not reproduce the existing anchor. Investigate first: "
+            "'reanchor --operator' only heals a lagging anchor, never a truncated, edited or tampered chain")
+    with connect() as db:
+        db.execute("BEGIN IMMEDIATE")
+        cols = {r["name"] for r in db.execute("PRAGMA table_info(memory)")}
+        if "status" not in cols:
+            db.execute("ALTER TABLE memory ADD COLUMN status TEXT NOT NULL DEFAULT 'active'")
+        if "superseded_by" not in cols:
+            db.execute("ALTER TABLE memory ADD COLUMN superseded_by TEXT")
+        if "content_sha256" not in cols:
+            db.execute("ALTER TABLE memory ADD COLUMN content_sha256 TEXT")
+        db.execute("UPDATE memory SET status='active' WHERE status IS NULL OR status=''")
+        for row in db.execute("SELECT id, content, content_sha256 FROM memory").fetchall():
+            if not row["content_sha256"]:
+                db.execute("UPDATE memory SET content_sha256=? WHERE id=?",
+                           (hashlib.sha256(row["content"].encode()).hexdigest(), row["id"]))
+        _append_event(db, "schema.migrated", {"from": "lequtis-os-kernel-5.6", "to": SCHEMA_REVISION,
+                                              "kind": "additive",
+                                              "added": ["memory.status", "memory.superseded_by",
+                                                        "memory.content_sha256"]})
         db.execute("UPDATE identity SET value=? WHERE key='schema_revision'", (SCHEMA_REVISION,))
         db.execute("COMMIT")
     _sync_anchor()
@@ -433,6 +518,7 @@ def _migrate_55_additive() -> None:
 def init() -> dict:
     _migrate_54_noop()
     _migrate_55_additive()
+    _migrate_56_additive()
     with connect() as db:
         names = {r["name"] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
         if "identity" in names:
@@ -440,7 +526,7 @@ def init() -> dict:
             if rev and rev["value"] != SCHEMA_REVISION:
                 raise SystemExit(f"schema guard: database is {rev['value']}, not {SCHEMA_REVISION}")
             if rev and rev["value"] == SCHEMA_REVISION and not _shape_matches(db, SCHEMA):
-                raise SystemExit(f"schema guard: database is {SCHEMA_REVISION} but its shape is not the 5.6 schema; refusing to open it (an earlier 5.6 draft had no executions.approval_id)")
+                raise SystemExit(f"schema guard: database is {SCHEMA_REVISION} but its shape is not the 5.7 schema; refusing to open it")
         db.executescript(SCHEMA)
         cols = {r["name"] for r in db.execute("PRAGMA table_info(executions)")}
         if "worker_start" not in cols:
@@ -621,12 +707,82 @@ def _attempts_since_reopen(db: sqlite3.Connection, agenda_id: str) -> int:
     return n
 
 
+def _memory_check(db: sqlite3.Connection, rows) -> tuple[str | None, str | None]:
+    """Memory lifecycle is reconstructed from the memory.* events, never trusted from the
+    table (system 6). memory.created opens a row active; memory.superseded moves an active
+    row to superseded with superseded_by; memory.forgotten moves an active row to forgotten;
+    memory.unchanged changes nothing. A row that predates 5.7 and has no memory.created event
+    is accepted as a backfilled active row (migration trust boundary, docs/system6_notes.md).
+    Any disagreement between the table and the reconstruction is memory_status_mismatch; a
+    content hash that does not agree is memory_hash_mismatch."""
+    try:
+        mcols = {r["name"] for r in db.execute("PRAGMA table_info(memory)")}
+        if not {"status", "superseded_by", "content_sha256"} <= mcols:
+            return None, None  # pre-5.7 shape (checked during migration)
+        mem = db.execute("SELECT * FROM memory ORDER BY id").fetchall()
+    except sqlite3.OperationalError:
+        return None, None
+    exp: dict = {}
+    for r in rows:
+        t = r["event_type"]
+        if t not in ("memory.created", "memory.superseded", "memory.forgotten", "memory.unchanged"):
+            continue
+        p = json.loads(r["payload"])
+        mid = p.get("memory_id")
+        if t == "memory.created":
+            exp[mid] = {"status": "active", "superseded_by": None, "kind": p.get("kind"),
+                        "content_sha256": p.get("content_sha256")}
+        elif t == "memory.superseded":
+            e = exp.get(mid)
+            if e is None or e["status"] != "active":
+                return "memory_status_mismatch", mid
+            e["status"], e["superseded_by"] = "superseded", p.get("superseded_by")
+        elif t == "memory.forgotten":
+            e = exp.get(mid)
+            if e is None or e["status"] != "active":
+                return "memory_status_mismatch", mid
+            e["status"] = "forgotten"
+        elif t == "memory.unchanged":
+            e = exp.get(mid)
+            if e is None or e["status"] != "active":
+                return "memory_status_mismatch", mid
+    seen = set()
+    for m in mem:
+        mid = m["id"]
+        seen.add(mid)
+        status = m["status"]
+        if status not in ("active", "superseded", "forgotten"):
+            return "memory_status_mismatch", mid
+        e = exp.get(mid)
+        if e is None:
+            # backfilled pre-5.7 row: active, no supersession, hash of its stored content
+            if status != "active" or m["superseded_by"] is not None:
+                return "memory_status_mismatch", mid
+            if m["content_sha256"] != hashlib.sha256(m["content"].encode()).hexdigest():
+                return "memory_hash_mismatch", mid
+            continue
+        if status != e["status"] or m["superseded_by"] != e["superseded_by"] or m["kind"] != e["kind"]:
+            return "memory_status_mismatch", mid
+        if m["content_sha256"] != e["content_sha256"]:
+            return "memory_hash_mismatch", mid
+        if status == "forgotten":
+            if m["content"] != "":
+                return "memory_hash_mismatch", mid
+        elif hashlib.sha256(m["content"].encode()).hexdigest() != m["content_sha256"]:
+            return "memory_hash_mismatch", mid
+    for mid in exp:
+        if mid not in seen:
+            return "memory_status_mismatch", mid
+    return None, None
+
+
 def verify_chain() -> dict:
     if not db_path().exists():
         return {"ok": False, "reason": "no_database", "events": 0}
     with connect() as db:
         rows = db.execute("SELECT * FROM events ORDER BY seq").fetchall()
         exec_reason, exec_aid = _approval_execution_check(db)
+        mem_reason, mem_id = _memory_check(db, rows)
     tip, broken = _chain_check(rows)
     if broken is not None:
         return {"ok": False, "events": len(rows), "broken_at": broken, "reason": "hash_mismatch"}
@@ -638,6 +794,8 @@ def verify_chain() -> dict:
     for reason, seq in (_reopen_check(rows), _attempts_check(rows)):
         if reason is not None:
             return {"ok": False, "events": len(rows), "tip": tip, "reason": reason, "seq": seq}
+    if mem_reason is not None:
+        return {"ok": False, "events": len(rows), "tip": tip, "reason": mem_reason, "memory_id": mem_id}
     anchor = _read_anchor()
     if anchor is None:
         return {"ok": False, "events": len(rows), "tip": tip, "reason": "anchor_missing"}
@@ -661,6 +819,7 @@ def reanchor(operator: bool = False, reason: str | None = None) -> dict:
     with connect() as db:
         rows = db.execute("SELECT * FROM events ORDER BY seq").fetchall()
         exec_reason, exec_aid = _approval_execution_check(db)
+        mem_reason, mem_id = _memory_check(db, rows)
     tip, broken = _chain_check(rows)
     if broken is not None:
         return {"ok": False, "reason": "hash_mismatch", "broken_at": broken}
@@ -674,6 +833,8 @@ def reanchor(operator: bool = False, reason: str | None = None) -> dict:
     for reason, seq in (_reopen_check(rows), _attempts_check(rows)):
         if reason is not None:
             return {"ok": False, "reason": reason, "seq": seq}
+    if mem_reason is not None:
+        return {"ok": False, "reason": mem_reason, "memory_id": mem_id}
     anchor = _read_anchor()
     if anchor is None:
         return {"ok": False, "reason": "anchor_missing_requires_operator"}
@@ -793,6 +954,24 @@ def add_goal(title: str, key: str | None = None) -> dict:
 NOTE_RE = re.compile(r"^note\s+([a-z][a-z0-9_-]{0,31}):\s+(\S.*)$")
 
 
+def _content_hash(text: str) -> str:
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+def _parse_log(title: str) -> dict | None:
+    prefix = "log: "
+    if title.startswith(prefix) and title[len(prefix):].strip():
+        return {"text": title[len(prefix):].strip()}
+    return None
+
+
+def _parse_forget(title: str) -> dict | None:
+    prefix = "forget: "
+    if title.startswith(prefix) and title[len(prefix):].strip():
+        return {"text": title[len(prefix):].strip()}
+    return None
+
+
 def _parse_remember(title: str) -> dict | None:
     prefix = "remember: "
     if title.startswith(prefix) and title[len(prefix):].strip():
@@ -826,6 +1005,14 @@ def _accept_recall(args: dict) -> dict:
     return {"type": "memory_present", "text": args["text"]}
 
 
+def _accept_log(args: dict) -> dict:
+    return {"type": "memory_equals", "kind": "episodic", "text": args["text"]}
+
+
+def _accept_forget(args: dict) -> dict:
+    return {"type": "memory_forgotten", "text": args["text"], "content_sha256": _content_hash(args["text"])}
+
+
 def _act_remember(exec_id: str, corr: str, args: dict) -> dict:
     memory_id, ts = str(uuid.uuid4()), now()
     with connect() as db:
@@ -857,10 +1044,45 @@ def _act_note(exec_id: str, corr: str, args: dict) -> dict:
         "label": args["label"], "content": args["text"], "evidence_label": EVIDENCE_LABEL}}
 
 
-def _act_recall(exec_id: str, corr: str, args: dict) -> dict:
-    """A sense: reads persisted memory only. Writes nothing to staging."""
+def _act_log(exec_id: str, corr: str, args: dict) -> dict:
+    memory_id, ts = str(uuid.uuid4()), now()
     with connect() as db:
-        ids = [r["id"] for r in db.execute("SELECT id FROM memory WHERE content=? ORDER BY id", (args["text"],))]
+        db.execute("BEGIN IMMEDIATE")
+        db.execute("INSERT INTO memory_staging(id,execution_id,idempotency_key,kind,content,created) VALUES (?,?,?,?,?,?)",
+                   (memory_id, exec_id, "memory:" + corr, "episodic", args["text"], ts))
+        _append_event(db, "execution.acted", {"execution_id": exec_id, "staged_memory_id": memory_id,
+                                              "correlation_id": corr, "action": "log", "kind": "episodic"})
+        db.execute("COMMIT")
+    _sync_anchor()
+    return {"memory_id": memory_id, "artifact": {
+        "correlation_id": corr, "execution_id": exec_id, "memory_id": memory_id, "kind": "episodic",
+        "content": args["text"], "evidence_label": EVIDENCE_LABEL}}
+
+
+def _act_forget(exec_id: str, corr: str, args: dict) -> dict:
+    """Red action: matches every active row whose content_sha256 equals sha256(text). Reads
+    memory (the one action besides recall allowed to). Changes nothing here: the rows are
+    blanked only when the verifier accepts the work (memory_forgotten criterion)."""
+    h = _content_hash(args["text"])
+    with connect() as db:
+        ids = [r["id"] for r in db.execute(
+            "SELECT id FROM memory WHERE status='active' AND content_sha256=? ORDER BY id", (h,))]
+    with connect() as db:
+        db.execute("BEGIN IMMEDIATE")
+        _append_event(db, "execution.acted", {"execution_id": exec_id, "correlation_id": corr,
+                                              "action": "forget", "content_sha256": h, "memory_ids": ids})
+        db.execute("COMMIT")
+    _sync_anchor()
+    return {"memory_id": None, "artifact": {
+        "correlation_id": corr, "execution_id": exec_id, "content_sha256": h, "memory_ids": ids,
+        "found": bool(ids), "evidence_label": EVIDENCE_LABEL}}
+
+
+def _act_recall(exec_id: str, corr: str, args: dict) -> dict:
+    """A sense: reads persisted memory only (active rows). Writes nothing to staging."""
+    with connect() as db:
+        ids = [r["id"] for r in db.execute(
+            "SELECT id FROM memory WHERE content=? AND status='active' ORDER BY id", (args["text"],))]
     with connect() as db:
         db.execute("BEGIN IMMEDIATE")
         _append_event(db, "execution.observed", {"execution_id": exec_id, "correlation_id": corr,
@@ -876,6 +1098,8 @@ ACTIONS = {
     "remember": {"parse": _parse_remember, "act": _act_remember, "accept": _accept_remember},
     "note": {"parse": _parse_note, "act": _act_note, "accept": _accept_note},
     "recall": {"parse": _parse_recall, "act": _act_recall, "accept": _accept_recall},
+    "log": {"parse": _parse_log, "act": _act_log, "accept": _accept_log},
+    "forget": {"parse": _parse_forget, "act": _act_forget, "accept": _accept_forget},
 }
 
 # Risk is declared per registered action, never guessed from the goal's wording. An action
@@ -887,6 +1111,8 @@ ACTION_RISK = {
     "remember": "green",
     "note": "green",
     "recall": "green",
+    "log": "green",   # option-b ruling, same three conditions as remember: (DESIGN 5.2)
+    "forget": "red",  # deletion: needs a gate approval from a different principal
 }
 
 
@@ -1021,6 +1247,25 @@ def _last_refusal_is(approval_id: str, reason: str) -> bool:
 
 
 def run_once() -> dict:
+    """The one spine. Runs the next open goal whose gate allows it (see _run_once). A goal that
+    fails closed with memory_absent (a recall that finds nothing, a forget that matches nothing)
+    stays open and keeps its attempt count, but the queue moves on to the next open goal in the
+    same call so one missing recall does not block the goals behind it."""
+    first_failure = None
+    skip: set = set()
+    while True:
+        r = _run_once(skip)
+        if r.pop("_retry_next", False):
+            if first_failure is None:
+                first_failure = r
+            skip.add(r["agenda_id"])
+            continue
+        if r["status"] == "idle" and first_failure is not None:
+            return first_failure
+        return r
+
+
+def _run_once(skip: set | None = None) -> dict:
     """The one spine. Claims the next open goal whose gate allows it, writes task and execution
     rows, seals the criterion, acts (staging, or a read-only observation) into an artifact,
     verifies in a separate process, and promotes state only on acceptance. State and audit
@@ -1038,6 +1283,8 @@ def run_once() -> dict:
         recorded_aps = _recorded_approvals(db)
         consumed_aps = _consumed_approval_ids(db)
         for g in db.execute("SELECT * FROM agenda WHERE status='open' ORDER BY created, id").fetchall():
+            if skip and g["id"] in skip:
+                continue
             action, args = _parse_action(g["title"])
             spec = ACTIONS.get(action)
             # Unregistered or refused (e.g. an external verb) has no risk: it is claimed below
@@ -1175,8 +1422,15 @@ def run_once() -> dict:
         return fail(type(exc).__name__ + ": " + str(exc))
 
     if verdict.get("verdict") != "accepted":
-        return fail("verifier_rejected:" + str(verdict.get("reason")))
+        why = str(verdict.get("reason"))
+        res = fail("verifier_rejected:" + why)
+        # A recall that finds nothing, or a forget that matches nothing, fails closed; the
+        # goal stays open (attempts count as usual) but the queue moves on to the next goal.
+        if "memory_absent" in why.split(","):
+            res["_retry_next"] = True
+        return res
     ts = now()
+    checkpoint = False
     db = connect()
     try:
         db.execute("BEGIN IMMEDIATE")
@@ -1195,25 +1449,91 @@ def run_once() -> dict:
             _append_event(db, "state.updated", {"agenda_id": g["id"], "task_id": task_id, "memory_ids": acted["artifact"]["memory_ids"], "correlation_id": corr})
             _append_event(db, "audit.closed", {"correlation_id": corr, "agenda_id": g["id"], "task_id": task_id})
             db.execute("COMMIT")
+        elif action == "forget":
+            # Deletion is promoted only on an accepted verdict: every active row whose content
+            # hash matches is marked forgotten and its content blanked to '' (hash kept).
+            # Logical erasure of the memory row, not redaction of the chain (docs/system6_notes.md).
+            if len(st) != 0:
+                db.execute("ROLLBACK")
+                db.close()
+                return fail("staging_row_count")
+            h = _content_hash(args["text"])
+            ids = [r["id"] for r in db.execute(
+                "SELECT id FROM memory WHERE status='active' AND content_sha256=? ORDER BY id", (h,)).fetchall()]
+            if not ids:
+                db.execute("ROLLBACK")
+                db.close()
+                return fail("memory_absent")
+            db.execute("PRAGMA secure_delete = ON")
+            for mid in ids:
+                db.execute("UPDATE memory SET status='forgotten', content='', updated=? WHERE id=? AND status='active'", (ts, mid))
+                _append_event(db, "memory.forgotten", {"memory_id": mid, "content_sha256": h,
+                                                       "execution_id": exec_id, "correlation_id": corr})
+            db.execute("UPDATE executions SET status='succeeded', verdict='accepted', reason='ok', finished=? WHERE id=?", (ts, exec_id))
+            db.execute("UPDATE tasks SET status='completed', result=?, updated=? WHERE id=?",
+                       (json.dumps({"memory_ids": ids, "content_sha256": h, "forgotten": True}, sort_keys=True), ts, task_id))
+            db.execute("UPDATE agenda SET status='complete', updated=? WHERE id=?", (ts, g["id"]))
+            _append_event(db, "execution.verified", {"execution_id": exec_id, "verdict": "accepted", "verifier_pid": verdict.get("verifier_pid"), "correlation_id": corr})
+            _append_event(db, "state.updated", {"agenda_id": g["id"], "task_id": task_id, "memory_ids": ids, "correlation_id": corr})
+            _append_event(db, "audit.closed", {"correlation_id": corr, "agenda_id": g["id"], "task_id": task_id})
+            db.execute("COMMIT")
+            checkpoint = True
         else:
             if len(st) != 1:
                 db.execute("ROLLBACK")
                 db.close()
                 return fail("staging_row_count")
-            db.execute("INSERT INTO memory(id,idempotency_key,kind,content,created,updated) VALUES (?,?,?,?,?,?)",
-                       (st[0]["id"], st[0]["idempotency_key"], st[0]["kind"], st[0]["content"], st[0]["created"], ts))
-            db.execute("DELETE FROM memory_staging WHERE execution_id=?", (exec_id,))
-            db.execute("UPDATE executions SET status='succeeded', verdict='accepted', reason='ok', finished=? WHERE id=?", (ts, exec_id))
-            result = {"memory_id": memory_id, "content": args["text"]}
-            if action == "note":
-                result["kind"] = "note:" + args["label"]
-            db.execute("UPDATE tasks SET status='completed', result=?, updated=? WHERE id=?",
-                       (json.dumps(result, sort_keys=True), ts, task_id))
-            db.execute("UPDATE agenda SET status='complete', updated=? WHERE id=?", (ts, g["id"]))
-            _append_event(db, "execution.verified", {"execution_id": exec_id, "verdict": "accepted", "verifier_pid": verdict.get("verifier_pid"), "correlation_id": corr})
-            _append_event(db, "state.updated", {"agenda_id": g["id"], "task_id": task_id, "memory_id": memory_id, "correlation_id": corr})
-            _append_event(db, "audit.closed", {"correlation_id": corr, "agenda_id": g["id"], "task_id": task_id})
-            db.execute("COMMIT")
+            row = st[0]
+            h = _content_hash(row["content"])
+            existing = None
+            if action == "remember":
+                existing = db.execute(
+                    "SELECT id FROM memory WHERE status='active' AND kind='semantic' AND content=? ORDER BY id LIMIT 1",
+                    (row["content"],)).fetchone()
+            if existing is not None:
+                # remember: of text already active is a no-op success: no new row, one
+                # memory.unchanged event naming the active row that already holds the text.
+                db.execute("DELETE FROM memory_staging WHERE execution_id=?", (exec_id,))
+                _append_event(db, "memory.unchanged", {"memory_id": existing["id"], "kind": row["kind"],
+                                                       "content_sha256": h, "execution_id": exec_id, "correlation_id": corr})
+                memory_id = existing["id"]
+                db.execute("UPDATE executions SET status='succeeded', verdict='accepted', reason='ok', finished=? WHERE id=?", (ts, exec_id))
+                result = {"memory_id": memory_id, "content": args["text"], "unchanged": True}
+                db.execute("UPDATE tasks SET status='completed', result=?, updated=? WHERE id=?",
+                           (json.dumps(result, sort_keys=True), ts, task_id))
+                db.execute("UPDATE agenda SET status='complete', updated=? WHERE id=?", (ts, g["id"]))
+                _append_event(db, "execution.verified", {"execution_id": exec_id, "verdict": "accepted", "verifier_pid": verdict.get("verifier_pid"), "correlation_id": corr})
+                _append_event(db, "state.updated", {"agenda_id": g["id"], "task_id": task_id, "memory_id": memory_id, "correlation_id": corr})
+                _append_event(db, "audit.closed", {"correlation_id": corr, "agenda_id": g["id"], "task_id": task_id})
+                db.execute("COMMIT")
+            else:
+                if action == "note":
+                    # Supersede only on acceptance, in the same transaction as the insert: the
+                    # previous active row of the same note kind is marked superseded.
+                    old = db.execute("SELECT id FROM memory WHERE status='active' AND kind=? ORDER BY id",
+                                     (row["kind"],)).fetchall()
+                    for o in old:
+                        db.execute("UPDATE memory SET status='superseded', superseded_by=?, updated=? WHERE id=? AND status='active'",
+                                   (row["id"], ts, o["id"]))
+                        _append_event(db, "memory.superseded", {"memory_id": o["id"], "superseded_by": row["id"],
+                                                                "kind": row["kind"], "execution_id": exec_id, "correlation_id": corr})
+                db.execute("INSERT INTO memory(id,idempotency_key,kind,content,created,updated,status,superseded_by,content_sha256) VALUES (?,?,?,?,?,?,?,?,?)",
+                           (row["id"], row["idempotency_key"], row["kind"], row["content"], row["created"], ts, "active", None, h))
+                db.execute("DELETE FROM memory_staging WHERE execution_id=?", (exec_id,))
+                _append_event(db, "memory.created", {"memory_id": row["id"], "kind": row["kind"],
+                                                     "content_sha256": h, "execution_id": exec_id, "correlation_id": corr})
+                memory_id = row["id"]
+                db.execute("UPDATE executions SET status='succeeded', verdict='accepted', reason='ok', finished=? WHERE id=?", (ts, exec_id))
+                result = {"memory_id": memory_id, "content": args["text"]}
+                if action == "note":
+                    result["kind"] = row["kind"]
+                db.execute("UPDATE tasks SET status='completed', result=?, updated=? WHERE id=?",
+                           (json.dumps(result, sort_keys=True), ts, task_id))
+                db.execute("UPDATE agenda SET status='complete', updated=? WHERE id=?", (ts, g["id"]))
+                _append_event(db, "execution.verified", {"execution_id": exec_id, "verdict": "accepted", "verifier_pid": verdict.get("verifier_pid"), "correlation_id": corr})
+                _append_event(db, "state.updated", {"agenda_id": g["id"], "task_id": task_id, "memory_id": memory_id, "correlation_id": corr})
+                _append_event(db, "audit.closed", {"correlation_id": corr, "agenda_id": g["id"], "task_id": task_id})
+                db.execute("COMMIT")
     except Exception:
         try:
             db.execute("ROLLBACK")
@@ -1221,6 +1541,10 @@ def run_once() -> dict:
             db.close()
         raise
     db.close()
+    if checkpoint:
+        # forget: with secure_delete on, truncate the WAL so the blanked content does not sit in it
+        with connect() as ck:
+            ck.execute("PRAGMA wal_checkpoint(TRUNCATE)")
     _sync_anchor()
     return {"status": "succeeded", "agenda_id": g["id"], "task_id": task_id, "execution_id": exec_id,
             "correlation_id": corr, "action": action, "memory_id": memory_id, "evidence_label": EVIDENCE_LABEL}

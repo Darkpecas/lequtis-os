@@ -347,7 +347,9 @@ class GateTests(unittest.TestCase):
             lequtis._write_anchor(0, lequtis.GENESIS)
             out = lequtis.init()
             self.assertEqual(out["schema"], lequtis.SCHEMA_REVISION)
-            self.assertEqual(lequtis.SCHEMA_REVISION, "lequtis-os-kernel-5.6")
+            # FINDING (Q ruling 28 Dec 18:07 UTC, system 6): the hard pin on 5.6 becomes the
+            # chain 5.5 -> 5.6 -> 5.7 ending at lequtis.SCHEMA_REVISION (was: SCHEMA_REVISION
+            # == lequtis-os-kernel-5.6 and one additive step). No other line changed.
             with lequtis.connect() as db:
                 cols = {r["name"] for r in db.execute("PRAGMA table_info(agenda)")}
                 ecols = {r["name"] for r in db.execute("PRAGMA table_info(executions)")}
@@ -360,7 +362,8 @@ class GateTests(unittest.TestCase):
             self.assertEqual((row["action"], row["risk"]), ("remember", "green"))
             self.assertEqual(len(row["goal_sha256"]), 64)
             self.assertEqual([(m["from"], m["to"], m["kind"]) for m in mig],
-                             [("lequtis-os-kernel-5.5", "lequtis-os-kernel-5.6", "additive")])
+                             [("lequtis-os-kernel-5.5", "lequtis-os-kernel-5.6", "additive"),
+                              ("lequtis-os-kernel-5.6", lequtis.SCHEMA_REVISION, "additive")])
             self.assertTrue(lequtis.verify_chain()["ok"])
             lequtis.add_goal("note todo: after migration")
             self.assertEqual(lequtis.run_once()["status"], "succeeded")

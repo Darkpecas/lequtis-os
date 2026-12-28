@@ -143,18 +143,23 @@ class System3Tests(unittest.TestCase):
                 self.assertEqual(ex["criterion_sha256"], lequtis.seal(accept))
                 sealed_now.append(ex["criterion_sha256"])
                 seen.add(accept["type"])
-        self.assertEqual(seen, set(verifier_main.ACCEPT_TYPES))
+        # FINDING (system 6, disclosed): system 6 added the log: (memory_equals, episodic) and
+        # forget: (memory_forgotten, red) actions. This loop runs only the three system 3
+        # goals, so the equality becomes a subset check; every criterion seen is implemented.
+        self.assertTrue(seen <= set(verifier_main.ACCEPT_TYPES))
         self.assertEqual(sealed, sorted(sealed_now))
 
     def test_a2_action_registry_has_parse_act_and_accept_for_each_action(self):
-        self.assertEqual(set(lequtis.ACTIONS), {"remember", "note", "recall"})
+        # FINDING (system 6, disclosed): log and forget are registered by system 6.
+        self.assertEqual(set(lequtis.ACTIONS), {"remember", "note", "recall", "log", "forget"})
         for name, spec in lequtis.ACTIONS.items():
             self.assertEqual(set(spec), {"parse", "act", "accept"}, name)
             for part in ("parse", "act", "accept"):
                 self.assertTrue(callable(spec[part]), (name, part))
 
     def test_a2_unknown_criterion_type_is_rejected_by_the_verifier(self):
-        self.assertEqual(verifier_main.ACCEPT_TYPES, {"memory_equals", "note_equals", "memory_present"})
+        # FINDING (system 6, disclosed): memory_forgotten is the forget: criterion.
+        self.assertEqual(verifier_main.ACCEPT_TYPES, {"memory_equals", "note_equals", "memory_present", "memory_forgotten"})
 
     # ---- A3: rejection leaves nothing, goal back to open, capped by attempts ----
 

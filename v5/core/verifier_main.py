@@ -6,13 +6,19 @@ It never reads a hash the worker supplied, and it checks the seal against the ch
 event log.
 
 Criterion types (ACCEPT_TYPES):
-  memory_equals   remember: one staged row keyed memory:<corr>, kind semantic, content == text;
+  memory_equals   remember: (kind semantic, the default) or log: (kind episodic, accept carries
+                  kind): one staged row keyed memory:<corr>, kind as accepted, content == text;
                   artifact content == text.
   note_equals     note <label>: <text>: one staged row keyed memory:<corr>, kind note:<label>,
                   content == text; artifact kind == note:<label>, label == <label>, content == text.
   memory_present  recall: <text>: read-only. No staged row. The memory table must hold at least
-                  one row with content == text (else memory_absent), exactly the rows the
-                  artifact names, and found must agree.
+                  one ACTIVE row with content == text (else memory_absent), exactly the rows the
+                  artifact names, and found must agree. Superseded and forgotten rows are invisible.
+  memory_forgotten forget: <text>: red. No staged row. At least one ACTIVE row must match the
+                  text by content hash (else memory_absent; nothing is changed by a rejected
+                  forget); artifact memory_ids, found and content_sha256 must agree with the
+                  matching rows. The verifier only reads here: the kernel blanks the rows on
+                  acceptance.
 """
 from __future__ import annotations
 
@@ -26,7 +32,7 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
-ACCEPT_TYPES = frozenset({"memory_equals", "note_equals", "memory_present"})
+ACCEPT_TYPES = frozenset({"memory_equals", "note_equals", "memory_present", "memory_forgotten"})
 
 
 def now() -> str:
@@ -41,10 +47,11 @@ def _check_remember(db, accept, parsed, execution_id, corr, reasons):
     rows = db.execute(
         "SELECT kind, content FROM memory_staging WHERE execution_id=? AND idempotency_key=?",
         (execution_id, "memory:" + corr)).fetchall()
+    expected_kind = accept.get("kind", "semantic")
     if len(rows) != 1:
         reasons.append("staged_memory_row_count")
     else:
-        if rows[0]["kind"] != "semantic":
+        if rows[0]["kind"] != expected_kind:
             reasons.append("memory_kind_mismatch")
         if rows[0]["content"] != accept["text"]:
             reasons.append("memory_content_mismatch")
@@ -77,7 +84,7 @@ def _check_recall(db, accept, parsed, execution_id, corr, reasons):
     staged = db.execute("SELECT COUNT(*) FROM memory_staging WHERE execution_id=?", (execution_id,)).fetchone()[0]
     if staged != 0:
         reasons.append("staged_memory_row_count")
-    ids = [r["id"] for r in db.execute("SELECT id FROM memory WHERE content=? ORDER BY id", (accept["text"],))]
+    ids = [r["id"] for r in db.execute("SELECT id FROM memory WHERE content=? AND status='active' ORDER BY id", (accept["text"],))]
     # The criterion is memory_present: a sense that finds nothing fails closed.
     if not ids:
         reasons.append("memory_absent")
@@ -90,7 +97,30 @@ def _check_recall(db, accept, parsed, execution_id, corr, reasons):
             reasons.append("artifact_content_mismatch")
 
 
-CHECKS = {"memory_equals": _check_remember, "note_equals": _check_note, "memory_present": _check_recall}
+def _check_forget(db, accept, parsed, execution_id, corr, reasons):
+    # Deletion is red and only the kernel promotes it, after this verdict: the verifier reads
+    # the active rows that match the text by content hash and checks the artifact against them.
+    staged = db.execute("SELECT COUNT(*) FROM memory_staging WHERE execution_id=?", (execution_id,)).fetchone()[0]
+    if staged != 0:
+        reasons.append("staged_memory_row_count")
+    h = hashlib.sha256(accept["text"].encode()).hexdigest()
+    if accept.get("content_sha256") != h:
+        reasons.append("criterion_malformed")
+    ids = [r["id"] for r in db.execute(
+        "SELECT id FROM memory WHERE status='active' AND content_sha256=? ORDER BY id", (h,))]
+    if not ids:
+        reasons.append("memory_absent")
+    if isinstance(parsed, dict):
+        if parsed.get("memory_ids") != ids:
+            reasons.append("artifact_memory_ids_mismatch")
+        if parsed.get("found") is not bool(ids):
+            reasons.append("artifact_found_mismatch")
+        if parsed.get("content_sha256") != h:
+            reasons.append("artifact_hash_mismatch")
+
+
+CHECKS = {"memory_equals": _check_remember, "note_equals": _check_note, "memory_present": _check_recall,
+          "memory_forgotten": _check_forget}
 
 
 def main(argv=None) -> int:

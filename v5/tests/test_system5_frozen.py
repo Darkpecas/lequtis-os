@@ -22,7 +22,12 @@ this file after its sha256 is posted is a logged FINDING.
 FINDING 2 (Q ruling 28 Dec 18:07 UTC): after Oracle's probe of 7cf922f found the anchor
 downgrade bypass, G3b was added at the end of the class: identity row flipped to off +
 mac stripped with the key set -> anchor_unauthenticated; forged chain with no chained
-anchor.signing event -> anchor_unauthenticated. No existing test changed."""
+anchor.signing event -> anchor_unauthenticated. No existing test changed.
+FINDING 4 (Q ruling 28 Dec 18:07 UTC, system 6): G9's original system 5 text ("a real v5.6
+state dir opened by system 5 code is accepted as-is ... no schema.migrated appended") is
+replaced by the system 6 ruling: the 20 events are an unchanged prefix, exactly one
+schema.migrated 5.6 -> 5.7 (additive), anchor consistent, verify ok. The original text is
+kept as the system 5 record in docs/system6_notes.md. No other test changed."""
 import ast
 import base64
 import hashlib
@@ -522,8 +527,14 @@ class FrozenSystem5Tests(unittest.TestCase):
         fails = [e[1]["attempts"] for e in self._events("execution.failed")[3:]]
         self.assertEqual(fails, [1, 2, 3])
 
-    # ---- G9 ------------------------------------------------------------------
-    def test_g9_real_v56_state_dir_opens_as_is(self):
+    # ---- G9 (FINDING 4, Q ruling 28 Dec 18:07 UTC, system 6) --------------------
+    # Original system 5 test (kept as the record in docs/system6_notes.md): "a real v5.6
+    # state dir opened by system 5 code is accepted as-is: every event intact, anchor
+    # consistent, no schema.migrated appended, revision stays 5.6". System 6 moves the schema
+    # to 5.7, so per Q's ruling this test now checks the additive migration: the 20 events
+    # are an unchanged prefix, exactly one schema.migrated 5.6 -> 5.7 (additive), anchor
+    # consistent, verify ok.
+    def test_g9_real_v56_state_dir_migrates_additively_to_57(self):
         d = tempfile.TemporaryDirectory()
         self.addCleanup(d.cleanup)
         data = base64.b64decode("".join(V56_STATE_FIXTURE_B64.split()))
@@ -537,7 +548,6 @@ class FrozenSystem5Tests(unittest.TestCase):
         before = [(r["event_id"], r["event_hash"], r["event_type"]) for r in conn.execute("SELECT * FROM events ORDER BY seq")]
         rev_before = conn.execute("SELECT value FROM identity WHERE key='schema_revision'").fetchone()[0]
         conn.close()
-        anchor_before = json.loads((Path(d.name) / "anchor.json").read_text())
         self.assertEqual(rev_before, "lequtis-os-kernel-5.6")
         self.assertEqual(len(before), 20)
         out = lequtis.init()
@@ -545,14 +555,18 @@ class FrozenSystem5Tests(unittest.TestCase):
         with lequtis.connect() as db:
             after = [(r["event_id"], r["event_hash"], r["event_type"]) for r in db.execute("SELECT * FROM events ORDER BY seq")]
             rev_after = db.execute("SELECT value FROM identity WHERE key='schema_revision'").fetchone()[0]
-            mig = db.execute("SELECT COUNT(*) FROM events WHERE event_type='schema.migrated'").fetchone()[0]
-        self.assertEqual(after, before, "events were lost or rewritten")
-        self.assertEqual(mig, 0, "system 5 must not append schema.migrated (no schema bump)")
-        self.assertEqual(rev_after, "lequtis-os-kernel-5.6")
+            mig = [json.loads(r["payload"]) for r in db.execute("SELECT payload FROM events WHERE event_type='schema.migrated' ORDER BY seq")]
+        self.assertEqual(after[:20], before, "events were lost or rewritten")
+        self.assertEqual(len(after), 21)
+        self.assertEqual(after[20][2], "schema.migrated")
+        self.assertEqual([(m["from"], m["to"], m["kind"]) for m in mig],
+                         [("lequtis-os-kernel-5.6", "lequtis-os-kernel-5.7", "additive")])
+        self.assertEqual(rev_after, "lequtis-os-kernel-5.7")
         v = lequtis.verify_chain()
         self.assertTrue(v["ok"], v)
-        self.assertEqual(v["events"], 20)
-        self.assertEqual(json.loads((Path(d.name) / "anchor.json").read_text()), anchor_before)
+        self.assertEqual(v["events"], 21)
+        anchor = json.loads((Path(d.name) / "anchor.json").read_text())
+        self.assertEqual((anchor["events"], anchor["tip"]), (21, after[-1][1]), "anchor not consistent with the chain")
         s = lequtis.status()
         self.assertTrue(s["initialised"])
         self.assertTrue(s["chain"]["ok"])
@@ -560,7 +574,6 @@ class FrozenSystem5Tests(unittest.TestCase):
         r = lequtis.run_once()
         self.assertEqual(r["status"], "succeeded")
         self.assertTrue(lequtis.verify_chain()["ok"])
-
     # ---- G10 -----------------------------------------------------------------
     def test_g10_full_suite_green(self):
         if os.environ.get("LEQUTIS_G10_CHILD"):

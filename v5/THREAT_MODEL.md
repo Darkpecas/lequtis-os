@@ -28,3 +28,16 @@ residual limit is the chain itself: a writer who can rewrite the whole state dir
 can still forge history, as the first paragraph says.
 
 System 5 additions: the approvals store stays read-only to the kernel; the anchor can be signed with an operator-held HMAC key outside the state directory (verify reports anchor_authenticated, and a signed state dir opened without the key is refused anchor_unauthenticated until the operator records anchor-signing off). While the key is configured the key is the authority: the anchor is always signed, a valid mac is required whatever the identity row says, and `anchor-signing off` is refused `key_present` — the operator turns signing off by unsetting the key first and running the command keyless. tools/pr_gate.py is a checklist helper, not a lock: all agents push through one GitHub account, so the real control on main is branch protection plus Alan's GO GATE.
+
+System 6 (v5.7) memory lifecycle: `verify` reconstructs each memory row's status, `superseded_by`
+and content hash from the `memory.*` events in the chain, so a direct SQL edit of a row's status
+fails `memory_status_mismatch` and a row whose content or hash disagrees fails
+`memory_hash_mismatch`. `forget:` is red, needs a distinct-principal approval, and blanks the
+memory row (content `''`, hash kept, `PRAGMA secure_delete = ON`, WAL checkpoint); it is logical
+erasure of the memory row, not redaction of history: the immutable chain is not rewritten and
+the same text can remain in `agenda.title`, `goal.created`, `tasks` and other events that quoted
+it, and old bytes can survive in backups or on storage media. Migration trust boundary: rows
+that predate 5.7 and have no `memory.created` event are accepted as backfilled active rows, so
+`verify` cannot tell a backfilled row from one hand-inserted into the old database before
+migration. Only `recall` and `forget`'s own match read memory content; any future action that
+reads memory is amber at least.

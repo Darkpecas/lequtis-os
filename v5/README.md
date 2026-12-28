@@ -1,4 +1,4 @@
-# LeQutis v5.6 — skeleton with senses, actions, an approval gate and gate trust
+# LeQutis v5.7 — skeleton with senses, actions, an approval gate, gate trust and memory lifecycle
 
 Built like a human: skeleton first, then systems added one at a time.
 This is the skeleton only. Each later system plugs into it without changing the spine.
@@ -33,8 +33,15 @@ This is the skeleton only. Each later system plugs into it without changing the 
 - `remember: <text>` — writes one memory row (kind `semantic`), verified by `memory_equals`.
 - `note <label>: <text>` — writes a labelled note (kind `note:<label>`), verified by `note_equals`
   (kind, label and text are all sealed at claim time).
-- `recall: <text>` — a read-only sense over persisted memory: no staging row, verified by
-  `memory_present`; fails closed (`memory_absent`) when nothing matches.
+- `recall: <text>` — a read-only sense over persisted memory (active rows only): no staging row,
+  verified by `memory_present`; fails closed (`memory_absent`) when nothing matches.
+- `log: <text>` — a dated episodic record (kind `episodic`, green under the option-b ruling),
+  verified by `memory_equals` over kind episodic; always appends, never deduplicates.
+- `forget: <exact text>` — red: needs a gate approval from a different principal. On acceptance
+  it marks every active row whose `content_sha256` equals sha256 of the text `forgotten`, blanks
+  its content to `''` (hash kept), appends one `memory.forgotten` per row (id and hash only) and
+  runs `PRAGMA secure_delete = ON` with a WAL checkpoint. No match fails closed `memory_absent`.
+  Logical erasure of the memory row, not redaction of the chain (see docs/system6_notes.md).
 - External verbs (`send`, `email`, `buy`, `order`, `pay`, `call`, `post`, `delete`, `publish`,
   `upload`, `transfer`, `book`, `subscribe`, `deploy`, `run`, ...) are refused by parse before
   any act: goal `parked`, no staging, no artifact, `execution.failed` carries
@@ -82,6 +89,16 @@ is on file. On a single-user host the operator and the worker share one OS princ
 refused as `approval_same_principal`; the gate becomes a real separation only when the approver runs as a
 different OS principal (the tests inject one to prove the positive path).
 
+## Memory lifecycle (system 6, v5.7)
+`memory` carries `status` (`active | superseded | forgotten`), `superseded_by` and
+`content_sha256`. `note <label>:` supersedes the previous active row of the same label only on
+acceptance, in the same transaction as the accepted insert (`memory.superseded`); `remember:` of
+text already active is a no-op success with one `memory.unchanged`; `log:` always appends. Every
+accepted row gets `content_sha256 = sha256(content)` and a `memory.created` event. `verify`
+reconstructs each row's status and `superseded_by` from the `memory.*` events and fails
+`memory_status_mismatch` or `memory_hash_mismatch` on any disagreement. `recall` and `forget` are
+the only actions that read memory content. Details and recorded limits: docs/system6_notes.md.
+
 ## Gate trust (system 5, on v5.6, no schema change)
 - The kernel never writes the approvals store (read-only handle only); the operator tool refuses a symlinked store path and a world-writable parent.
 - Anchor MAC: set `LEQUTIS_ANCHOR_KEY_FILE` to a key file outside the state dir. The anchor carries `mac = HMAC-SHA256(key, canonical({events, tip}))`; `verify` reports `anchor_authenticated` and fails `anchor_mac_mismatch` or `anchor_unauthenticated` (missing mac, or a signed state dir opened without the key). While the key is configured a valid mac is required whatever the identity row says; signing off without the key is honoured only when the chain holds the operator's `anchor.signing` event and the identity row agrees with it.
@@ -90,7 +107,7 @@ different OS principal (the tests inject one to prove the positive path).
 - `tools/pr_gate.py <pr.json>` is a checklist helper, not a lock: exit 0 only for an allowed reviewer (Oracle, Chief of Staff, Alan) at the head sha with green required checks and unmerged; otherwise exit 1 with a reason. See docs/system5_notes.md.
 ## Run it
 
-    python3 -m unittest discover -s tests -v          # 111 tests, from the repository root
+    python3 -m unittest discover -s tests -v          # 128 tests, from the repository root
     export LEQUTIS_STATE="$HOME/lequtis-demo"
     python3 core/lequtis.py init
     python3 core/lequtis.py goal "remember: the sky is blue"
@@ -101,16 +118,22 @@ different OS principal (the tests inject one to prove the positive path).
     python3 core/lequtis.py recover                  # close runs whose worker died
 
 Environment: `LEQUTIS_STATE` (default `~/.lequtis`); SQLite database `lequtis.db`,
-artifacts in `artifacts/`. Schema revision `lequtis-os-kernel-5.6`. A `lequtis-os-kernel-5.5`
+artifacts in `artifacts/`. Schema revision `lequtis-os-kernel-5.7`. A `lequtis-os-kernel-5.6`
+state directory is migrated on `init` by a recorded additive migration: `memory.status`,
+`memory.superseded_by` and `memory.content_sha256` are added, existing rows are backfilled
+`active` with the hash of their stored content, a chained `schema.migrated` (`kind: additive`)
+event is appended and the revision is updated (only after `verify` reproduces the existing
+anchor). A `lequtis-os-kernel-5.5`
 state directory is migrated on `init` by a recorded additive migration: columns `agenda.risk`,
 `agenda.action`, `agenda.goal_sha256`, `executions.worker_principal` and `executions.approval_id` are added, existing goals are
 backfilled from their titles using the current registry risk (unknown verbs become Amber), a chained
 `schema.migrated` (`kind: additive`) event is appended and the revision is updated. A
 `lequtis-os-kernel-5.4` state directory is migrated by a recorded no-op (identical shape to 5.5) and
-then the additive step. Every migration runs only after `verify` reproduces the existing anchor: a
+then the 5.5 → 5.6 and 5.6 → 5.7 additive steps. Every migration runs only after `verify` reproduces the existing anchor: a
 truncated, edited or re-anchored chain is refused by the migration and left untouched for the operator
 (`reanchor --operator`). Any other mismatched revision is refused by the guard, and so is a database
-labelled `lequtis-os-kernel-5.6` whose shape is not the 5.6 schema.
+labelled `lequtis-os-kernel-5.6` whose shape is not the 5.6 schema, or `5.7` whose shape is not
+the 5.7 schema.
 
 `status` on a state directory that does not exist creates nothing. Python 3 stdlib only.
 
@@ -119,6 +142,7 @@ labelled `lequtis-os-kernel-5.6` whose shape is not the 5.6 schema.
 | System | What it adds | State |
 |---|---|---|
 | Senses / actions | action registry; `remember:`, `note <label>:`, `recall:`; external verbs refused before any act (v5.5) | built (Kimi K3) |
+| Memory lifecycle | `log:` episodic, `note:` supersede, `remember:` idempotent, `forget:` red; status and content hash reconstructed by verify; 5.6 → 5.7 additive migration (v5.7, DESIGN §5.2) | built (system 6, awaiting Q review) |
 | Approval gate | risk declared per action; Amber/Red needs a recorded approval from a different principal; operator-owned approvals store; expiry; one-time consumption (v5.6, DESIGN.md §4) | built (Kimi K3); follow-up delivered, awaiting Q review and Alan's GO |
 | Gate trust fixes | fail-closed PR gate, reviewer-author check, anchor MAC, operator reopen | built (system 5, on v5.6; see docs/system5_notes.md) |
 | Recovery | single-transaction state+events, anchor lag vs tamper, operator-gated re-anchor, pid-start liveness, attempt cap over crashes/rejections/errors (v5.4.2) | built; backup/restore not built |
