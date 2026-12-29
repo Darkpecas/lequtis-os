@@ -137,7 +137,7 @@ receipt is not confirmed by a validly signed ledger entry. No adapter or externa
 See docs/system8b_notes.md (DESIGN §5.5, §5.5a).
 ## Run it
 
-    python3 -m unittest discover -s tests -v          # 181 tests, from the repository root
+    python3 -m unittest discover -s tests -v          # 183 tests, from the repository root
     export LEQUTIS_STATE="$HOME/lequtis-demo"
     python3 core/lequtis.py init
     python3 core/lequtis.py goal "remember: the sky is blue"
