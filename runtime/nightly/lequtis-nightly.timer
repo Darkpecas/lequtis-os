@@ -1,0 +1,14 @@
+[Unit]
+Description=Wake LeQutis for her nightly review at 03:00 server time
+
+[Timer]
+# Server time is UTC. Route 1 still lists the time zone as an open setting:
+# to follow Dublin time, change this to "*-*-* 03:00:00 Europe/Dublin".
+OnCalendar=*-*-* 03:00:00
+# If the server was off at 03:00, run once at boot. A late run is still
+# scheduler-started, but Test 4 only counts runs within 15 minutes of 03:00.
+Persistent=true
+Unit=lequtis-nightly.service
+
+[Install]
+WantedBy=timers.target

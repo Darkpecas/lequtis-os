@@ -1,0 +1,71 @@
+{
+  "schema": "lequtis.video_assimilation.v1",
+  "video_id": "KiWZfvp2u78",
+  "source": "https://www.youtube.com/watch?v=KiWZfvp2u78",
+  "title": "How to Use GPT 6.2 Astra for FREE (No Credit Card)",
+  "provider": "vidIQ",
+  "job_id": "job_ab57146c-e916-4694-bd84-85580e533eec",
+  "analysis_status": "completed in ChatGPT; third-party audiovisual analysis, not raw frames",
+  "observations": [
+    {
+      "timestamp": "00:16",
+      "claim": "Langdock website"
+    },
+    {
+      "timestamp": "00:22",
+      "claim": "registration"
+    },
+    {
+      "timestamp": "00:32",
+      "claim": "login"
+    },
+    {
+      "timestamp": "00:36",
+      "claim": "multi-model chat"
+    },
+    {
+      "timestamp": null,
+      "claim": "Astra model label, adjustable reasoning, generated HTML/3D artifact"
+    }
+  ],
+  "sources": [
+    {
+      "url": "https://langdock.com/changelog/gpt-62-astra-gpt-62-sol-and-gemini-4-neon",
+      "finding": "Official announcement lists GPT-6.2 Sol and Astra."
+    },
+    {
+      "url": "https://langdock.com/pricing",
+      "finding": "Seven-day trial with EUR 5 model credits; no card; paid plans/API thereafter."
+    },
+    {
+      "url": "https://langdock.com/products/api",
+      "finding": "Unified model, agent, embedding and knowledge-folder APIs."
+    },
+    {
+      "url": "https://langdock.com/terms",
+      "finding": "Trial access ends after trial absent paid contract."
+    }
+  ],
+  "decisions": {
+    "langdock_provider": "research only; do not activate paid provider or circumvent restrictions",
+    "openbot": "consider unified model selector, adjustable reasoning, artifact preview, model capability registry and evidence-based quota gates; implementation not verified",
+    "video": "reuse existing completed evidence before any credit-consuming call; vidIQ verified in ChatGPT only; Hermes separate OAuth pending; Gemini video route candidate only"
+  },
+  "cost": {
+    "original_included_credits": 25,
+    "retrieval_included_credits": 0,
+    "new_purchase": false
+  },
+  "open_obligations": [
+    "Complete user-authorized Hermes OAuth",
+    "Verify MCP discovery with only relevant read/research tools enabled",
+    "Verify account credit balance and shared budget before a new analysis",
+    "Implement shared Curator/TBQ/Liquid Neurology routing and test cross-agent retrieval; do not claim independent agent dispatch"
+  ],
+  "limitations": [
+    "The video does not prove backend identity or perpetual free access.",
+    "vidIQ model-identity commentary contradicted by Langdock official model announcement.",
+    "No direct transcript, raw audiovisual frames, agent dispatch or runtime implementation verified in this run."
+  ],
+  "recorded_utc": "2026-12-03T22:33:11.896006+00:00"
+}

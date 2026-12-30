@@ -193,7 +193,7 @@ jobs:
             evidence/engineering-workflow-receipt.json
           if-no-files-found: warn
 
-      - name: Fail the gate when tests or required checks failed
+      - name: Fail the gate unless merge is literally allowed
         if: always()
         shell: bash
         run: |
@@ -202,19 +202,12 @@ jobs:
             echo "Unit tests failed after bounded retry."
             exit 1
           fi
+          if [ "${{ steps.checks.outputs.passed }}" != "true" ]; then
+            echo "Required checks failed."
+            exit 1
+          fi
           if [ ! -f evidence/pr-gate-receipt.json ]; then
             echo "Missing gate receipt."
             exit 1
           fi
-          python3 - <<'PY'
-          import json, sys
-          verdict = json.load(open("evidence/pr-gate-receipt.json", encoding="utf-8"))
-          # Infrastructure/docs policy refusals still produce a successful gate *job*
-          # when tests passed; only hard execution failures fail the check.
-          hard = {"tests_failed", "required_checks_failed"}
-          blocking = set(verdict.get("blocking") or [])
-          if blocking & hard:
-              print("Hard gate failure:", sorted(blocking & hard))
-              sys.exit(1)
-          print("Gate job conclusion ok; merge_allowed=", verdict.get("merge_allowed"))
-          PY
+          python3 integrations/pr_gate_final.py evidence/pr-gate-receipt.json
