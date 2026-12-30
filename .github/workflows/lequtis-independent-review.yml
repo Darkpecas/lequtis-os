@@ -9,7 +9,7 @@ permissions:
 jobs:
   review:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - name: Checkout trusted base policy without credentials
         uses: actions/checkout@v4

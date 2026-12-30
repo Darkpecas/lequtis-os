@@ -45,6 +45,30 @@ class RetryTests(unittest.TestCase):
                 reviewer._post_with_retries(self.req)
         self.assertEqual(str(ctx.exception), "http_503")
 
+    def test_retry_after_header_is_honoured(self):
+        err = urllib.error.HTTPError(
+            "https://example.invalid", 503, "x", {"Retry-After": "42"}, io.BytesIO(b"")
+        )
+        seq = [err, _Resp(OK_BODY)]
+        with mock.patch.object(reviewer.urllib.request, "urlopen", side_effect=seq), \
+             mock.patch.object(reviewer.time, "sleep") as sl:
+            reviewer._post_with_retries(self.req)
+        sl.assert_called_once_with(42)
+
+    def test_oversized_retry_after_falls_back_to_schedule(self):
+        err = urllib.error.HTTPError(
+            "https://example.invalid", 503, "x", {"Retry-After": "99999"}, io.BytesIO(b"")
+        )
+        seq = [err, _Resp(OK_BODY)]
+        with mock.patch.object(reviewer.urllib.request, "urlopen", side_effect=seq), \
+             mock.patch.object(reviewer.time, "sleep") as sl:
+            reviewer._post_with_retries(self.req)
+        sl.assert_called_once_with(reviewer.RETRY_DELAYS[0])
+
+    def test_schedule_is_long_enough_for_a_short_outage(self):
+        self.assertEqual(reviewer.RETRY_DELAYS, (15, 45, 120, 240))
+        self.assertGreaterEqual(sum(reviewer.RETRY_DELAYS), 6 * 60)
+
     def test_client_error_is_not_retried(self):
         with mock.patch.object(reviewer.urllib.request, "urlopen", side_effect=[_http(404)]) as up, \
              mock.patch.object(reviewer.time, "sleep") as sl:

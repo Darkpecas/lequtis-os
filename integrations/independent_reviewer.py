@@ -253,9 +253,20 @@ def default_transport(url: str, payload: dict[str, Any], _headers: dict[str, str
     return _normalize_model_response(parsed)
 
 
-# Delays before each retry. Gemini answers 429/5xx during overload; those are transient.
-RETRY_DELAYS = (5, 15)
+# Delays before each retry. Gemini answers 429/5xx during overload; outages can last minutes.
+# Worst case ~7 min of sleeps plus 5 x 60s request timeouts, so the review job allows 15 min.
+RETRY_DELAYS = (15, 45, 120, 240)
+RETRY_AFTER_CAP = 300
 TRANSIENT_HTTP = frozenset({429, 500, 502, 503, 504})
+
+
+def _retry_delay(attempt: int, exc: urllib.error.HTTPError | None = None) -> int:
+    """Use the server's Retry-After (seconds) when sent and sane; else the schedule."""
+    if exc is not None and exc.headers is not None:
+        raw = (exc.headers.get("Retry-After") or "").strip()
+        if raw.isdigit() and 0 < int(raw) <= RETRY_AFTER_CAP:
+            return int(raw)
+    return RETRY_DELAYS[attempt]
 
 
 def _post_with_retries(request: urllib.request.Request) -> dict[str, Any]:
@@ -266,12 +277,12 @@ def _post_with_retries(request: urllib.request.Request) -> dict[str, Any]:
                 return json.loads(response.read().decode("utf-8"))
         except urllib.error.HTTPError as exc:
             if exc.code in TRANSIENT_HTTP and attempt < attempts - 1:
-                time.sleep(RETRY_DELAYS[attempt])
+                time.sleep(_retry_delay(attempt, exc))
                 continue
             raise RuntimeError("http_" + str(exc.code)) from exc
         except (urllib.error.URLError, TimeoutError):
             if attempt < attempts - 1:
-                time.sleep(RETRY_DELAYS[attempt])
+                time.sleep(_retry_delay(attempt))
                 continue
             raise
     raise RuntimeError("unreachable")
