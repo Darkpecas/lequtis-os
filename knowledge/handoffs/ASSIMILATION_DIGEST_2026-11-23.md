@@ -2,7 +2,7 @@
 
 Scope: six LeQutis Google Docs read on 2026-11-23 (project index, master SOP, progress review, Brahma Evo register, sovereignty rule, Curator record). Source documents are the owner's Drive docs; this digest transcribes their claims and labels them. It does not independently re-verify VPS state, GitHub state or runtime logs.
 
-Labels: VERIFIED = observed directly in a source doc with a receipt. UNVERIFIED = claimed, not observed. OPEN = not done. BROKEN = found failing.
+Labels: RECORDED (earlier chat) = stated in a source doc from an earlier chat or the VPS progress review; no receipt in this repo, not re-checked. UNVERIFIED = claimed, not observed. OPEN = not done. BROKEN = found failing.
 
 ## 1. Authority rule (non-negotiable)
 
@@ -12,10 +12,10 @@ Labels: VERIFIED = observed directly in a source doc with a receipt. UNVERIFIED 
 
 ## 2. Where the runtime stands (per Progress Review, 17 Nov)
 
-- VERIFIED: kernel `Darkpecas/lequtis-os` deployed at `/opt/lequtis` on the Hostinger VPS, main `90ac0a6` (PR #30 merged). Doctor PASS, 99/99 tests, golden master OK.
-- VERIFIED: Hermes gateway (hermes-agent 0.23.1) running under systemd with a watchdog. Telegram and WhatsApp answer. Free models only, $0 spend.
-- VERIFIED: loop proofs `loop-proof-20261117-01` and `-02` survived gateway and MCP restarts with fresh-process read-back.
-- VERIFIED: `lequtis-mcp.service` repaired (mcp pinned 1.30.0, loopback, read-only).
+- RECORDED (earlier chat): kernel `Darkpecas/lequtis-os` deployed at `/opt/lequtis` on the Hostinger VPS, main `90ac0a6` (PR #30 merged). Doctor PASS, 99/99 tests, golden master OK.
+- RECORDED (earlier chat): Hermes gateway (hermes-agent 0.23.1) running under systemd with a watchdog. Telegram and WhatsApp answer. Free models only, $0 spend.
+- RECORDED (earlier chat): loop proofs `loop-proof-20261117-01` and `-02` survived gateway and MCP restarts with fresh-process read-back.
+- RECORDED (earlier chat): `lequtis-mcp.service` repaired (mcp pinned 1.30.0, loopback, read-only).
 - OPEN: G06 phone loop (one Telegram message from Alan, written and read back).
 - OPEN: approve/dispatch tool. Intake rows sit in `awaiting_approval` by design.
 - OPEN: PRs #31, #34, #49, #53, #54, #55 (#54 is the zero-default credit guard, needed before any hosted-model worker).
