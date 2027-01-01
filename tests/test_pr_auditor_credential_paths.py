@@ -7,6 +7,8 @@ sys.path.insert(0, str(ROOT / "integrations"))
 
 import pr_auditor  # noqa: E402
 
+# The pointer note was removed from the branch. It must stay flagged: a
+# credential-named path is never exempt, so no exception can hide a secret.
 POINTER = "knowledge/handoffs/CREDENTIAL_LOCATIONS_2026-12-30.md"
 
 
@@ -16,8 +18,8 @@ def _codes(files):
 
 
 class PointerNoteAllowlistTests(unittest.TestCase):
-    def test_exact_pointer_note_is_not_flagged(self):
-        self.assertNotIn("credentials", _codes([POINTER]))
+    def test_pointer_note_path_is_still_flagged(self):
+        self.assertIn("credentials", _codes([POINTER]))
 
     def test_other_credential_named_paths_are_still_flagged(self):
         for path in (
