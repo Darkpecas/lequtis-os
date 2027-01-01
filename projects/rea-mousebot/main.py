@@ -8,6 +8,7 @@ import urandom
 LEFT_IN1, LEFT_IN2, LEFT_EN = 26, 27, 25
 RIGHT_IN3, RIGHT_IN4, RIGHT_EN = 32, 33, 16
 TRIG_PIN, ECHO_PIN = 5, 18      # HC-SR04; ECHO is 5 V -> use a 1k/2k divider
+STBY_PIN = 4          # TB6612 standby: must be high to run. Set None for L298N.
 
 STOP_CM = 20          # turn-around threshold
 CRUISE = 0.6          # 0..1 duty
@@ -30,6 +31,9 @@ class Motor:
 
     def stop(self):
         self.a.off(); self.b.off(); self.pwm.duty(0)
+
+# TB6612 standby: hold high so the driver runs (left unset on L298N).
+stby = Pin(STBY_PIN, Pin.OUT, value=1) if STBY_PIN is not None else None
 
 left = Motor(LEFT_IN1, LEFT_IN2, LEFT_EN)
 right = Motor(RIGHT_IN3, RIGHT_IN4, RIGHT_EN, inverted=True)

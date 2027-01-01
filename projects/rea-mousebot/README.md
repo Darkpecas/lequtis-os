@@ -17,6 +17,10 @@ HC-SR04 ultrasonic sensor, backs off, spins, and goes again.
 | Left motor IN1 / IN2 / PWM | 26 / 27 / 25 |
 | Right motor IN3 / IN4 / PWM | 32 / 33 / 16 |
 | HC-SR04 TRIG / ECHO | 5 / 18 (ECHO via divider) |
+| TB6612 STBY | 4 (driven high at start; skip on L298N) |
+
+The TB6612 stays in standby unless STBY is pulled high, so it must be wired
+(or tied to 3.3 V). L298N boards have no STBY pin.
 
 Avoid GPIO 0, 2, 12, 15 (boot strapping pins).
 

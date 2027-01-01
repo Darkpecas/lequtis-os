@@ -60,7 +60,7 @@ const BUILT_IN = [
 const read = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } };
 const write = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} };
 let custom = read('agentos.agents', []);
-let current = null, editing = null, history = [], busy = null;
+let current = null, editing = null, history = [], busy = null, live = null, liveAgent = null;
 const $ = id => document.getElementById(id);
 const all = () => BUILT_IN.concat(custom);
 
@@ -115,29 +115,37 @@ function openAgent(a) {
   current = a; history = read('agentos.hist.' + a.id, []);
   $('title').textContent = a.name; $('log').innerHTML = '';
   history.forEach(m => bubble(m.content, m.role === 'user' ? 'user' : 'bot'));
+  if (busy && live && liveAgent === a) $('log').appendChild(live);
   show('chat'); $('input').focus();
+}
+function stopRequest(drop) {
+  if (!busy) return;
+  busy.dropped = drop; busy.abort();
+  busy = null; live = null; liveAgent = null; $('send').textContent = 'Send';
 }
 async function send() {
   if (busy) { busy.abort(); return; }
   const text = $('input').value.trim(); if (!text || !current) return;
   $('input').value = '';
-  history.push({ role: 'user', content: text }); bubble(text, 'user');
+  const agent = current, thread = history, ctl = new AbortController();
+  thread.push({ role: 'user', content: text }); bubble(text, 'user');
   const out = bubble('…', 'bot'); let acc = '';
-  busy = new AbortController(); $('send').textContent = 'Stop';
+  busy = ctl; live = out; liveAgent = agent; $('send').textContent = 'Stop';
   try {
-    await LLM.chat([{ role: 'system', content: current.system }, ...history], c => { acc += c; out.textContent = acc; }, busy.signal);
+    await LLM.chat([{ role: 'system', content: agent.system }, ...thread], c => { acc += c; out.textContent = acc; }, ctl.signal);
   } catch (e) {
     if (e.name !== 'AbortError') acc = acc || ('Could not reach the model: ' + e.message + '\nCheck Settings.');
   }
+  if (busy === ctl) { busy = null; live = null; liveAgent = null; $('send').textContent = 'Send'; }
   out.textContent = acc || '(stopped)';
-  if (acc) history.push({ role: 'assistant', content: acc });
-  write('agentos.hist.' + current.id, history);
-  busy = null; $('send').textContent = 'Send';
+  if (ctl.dropped) return; // history was cleared: do not write this reply back
+  if (acc) thread.push({ role: 'assistant', content: acc });
+  write('agentos.hist.' + agent.id, thread);
 }
 $('send').onclick = send;
 $('input').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } });
-$('clear').onclick = () => { if (!current) return; history = []; write('agentos.hist.' + current.id, []); $('log').innerHTML = ''; };
-$('back').onclick = () => { if (busy) busy.abort(); current = null; renderHome(); };
+$('clear').onclick = () => { if (!current) return; stopRequest(true); history = []; write('agentos.hist.' + current.id, []); $('log').innerHTML = ''; };
+$('back').onclick = () => { stopRequest(false); current = null; renderHome(); };
 $('set').onclick = () => {
   $('title').textContent = 'Settings';
   LLM.settingsForm($('settings'), () => current ? openAgent(current) : renderHome());

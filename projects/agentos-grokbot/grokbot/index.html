@@ -45,7 +45,7 @@ const KEY = 'grokbot.chat';
 const st = (() => { try { return JSON.parse(localStorage.getItem(KEY)) || {}; } catch { return {}; } })();
 let mode = st.mode === 'regular' ? 'regular' : 'fun';
 let msgs = Array.isArray(st.msgs) ? st.msgs : [];
-let busy = null;
+let busy = null, live = null;
 const $ = id => document.getElementById(id);
 
 function persist() { try { localStorage.setItem(KEY, JSON.stringify({ mode, msgs })); } catch {} }
@@ -60,6 +60,7 @@ function render() {
   $('log').innerHTML = '';
   $('empty').classList.toggle('hidden', msgs.length > 0);
   msgs.forEach(m => bubble(m.content, m.role === 'user' ? 'user' : 'bot'));
+  if (busy && live) { $('log').appendChild(live); $('empty').classList.add('hidden'); }
   $('m-fun').classList.toggle('on', mode === 'fun');
   $('m-reg').classList.toggle('on', mode === 'regular');
 }
@@ -72,23 +73,28 @@ async function send() {
   if (!text) return;
   $('input').value = '';
   msgs.push({ role: 'user', content: text }); bubble(text, 'user'); persist();
+  const thread = msgs, ctl = new AbortController();
   const out = bubble('…', 'bot'); let acc = '';
-  busy = new AbortController(); setBusy(true);
+  busy = ctl; live = out; setBusy(true);
   try {
-    await LLM.chat([{ role: 'system', content: PROMPTS[mode] }, ...msgs], c => { acc += c; out.textContent = acc; }, busy.signal);
+    await LLM.chat([{ role: 'system', content: PROMPTS[mode] }, ...thread], c => { acc += c; out.textContent = acc; }, ctl.signal);
   } catch (e) {
     if (e.name !== 'AbortError') acc = acc || ('Could not reach the model: ' + e.message + '\nCheck Settings.');
   }
+  if (busy === ctl) { busy = null; live = null; setBusy(false); }
+  if (thread !== msgs) return; // chat was reset with New: drop this reply
   out.textContent = acc || '(stopped)';
-  if (acc) { msgs.push({ role: 'assistant', content: acc }); persist(); }
-  busy = null; setBusy(false);
+  if (acc) { thread.push({ role: 'assistant', content: acc }); persist(); }
 }
 
 $('send').onclick = send;
 $('input').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } });
 $('m-fun').onclick = () => { mode = 'fun'; persist(); render(); };
 $('m-reg').onclick = () => { mode = 'regular'; persist(); render(); };
-$('new').onclick = () => { if (busy) busy.abort(); msgs = []; persist(); render(); };
+$('new').onclick = () => {
+  if (busy) { busy.abort(); busy = null; live = null; setBusy(false); }
+  msgs = []; persist(); render();
+};
 $('set').onclick = () => {
   const showing = !$('settings').classList.contains('hidden');
   $('settings').classList.toggle('hidden', showing); $('chat').classList.toggle('hidden', !showing);

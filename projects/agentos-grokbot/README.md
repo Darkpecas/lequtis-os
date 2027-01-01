@@ -16,9 +16,12 @@ Two free web apps that run on any LLM. Both work in iPhone Safari (Share → Add
 - Settings and chats stay in the browser (localStorage). Nothing is sent anywhere except the endpoint you set.
 
 ## Run
-1. On the machine with the model: `ollama pull llama3.1`, then
-   `OLLAMA_HOST=0.0.0.0 OLLAMA_ORIGINS="*" ollama serve`
-2. Serve this folder from the same machine: `python3 -m http.server 8080`
+1. On the machine with the model: `ollama pull llama3.1`, then bind Ollama to the
+   Tailscale address only and allow only this app's origin:
+   `OLLAMA_HOST="$(tailscale ip -4):11434" OLLAMA_ORIGINS="http://<device-tailscale-name>:8080" ollama serve`
+   Ollama's API has no login, so never bind it to `0.0.0.0` on a machine with a LAN or public interface.
+2. Serve this folder from the same machine, also on Tailscale only:
+   `python3 -m http.server 8080 --bind "$(tailscale ip -4)"`
 3. On the phone (Tailscale on), open `http://<device-tailscale-name>:8080/`
 4. Settings → Backend **Ollama**, Base URL `http://<device-tailscale-name>:11434`, Model `llama3.1`.
 
