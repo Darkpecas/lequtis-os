@@ -60,7 +60,8 @@ class LocalProvider:
     name = "local"
     money_spent = 0
 
-    def __init__(self) -> None:
+    def __init__(self, temperature: float = 0) -> None:
+        self.temperature = temperature
         self.network_calls = 0
         self.download_during_process = False
         self.ready = False
@@ -83,7 +84,7 @@ class LocalProvider:
             "llama_cpp_build": LLAMA_CPP_BUILD,
             "llama_cpp_commit": LLAMA_CPP_COMMIT,
             "llama_version": self.llama_version,
-            "temperature": 0,
+            "temperature": self.temperature,
             "reasoning_budget": 0,
             "download_during_process": self.download_during_process,
             "network_calls": self.network_calls,
@@ -169,7 +170,7 @@ class LocalProvider:
             "-m", str(model_path()),
             "--ctx-size", "2048",
             "--threads", str(min(4, os.cpu_count() or 1)),
-            "--temp", "0",
+            "--temp", str(self.temperature),
             "--seed", str(seed),
             "--predict", str(max_tokens),
             "--reasoning-budget", "0",

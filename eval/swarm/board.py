@@ -12,6 +12,7 @@ import sqlite3
 import subprocess
 import sys
 import time
+from contextlib import closing
 from pathlib import Path
 from typing import Any
 
@@ -69,7 +70,7 @@ class KernelBoard:
         proc = self._run(["goal", "--key", packet_id, "propose: " + packet_id])
         if proc.returncode != 0:
             raise BoardError(proc.stdout + proc.stderr)
-        with sqlite3.connect(self.db) as con:
+        with closing(sqlite3.connect(self.db)) as con:
             row = con.execute(
                 "SELECT id FROM agenda WHERE idempotency_key=?",
                 (packet_id,),

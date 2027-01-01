@@ -153,3 +153,42 @@ The local run is a small model on a synthetic corpus with an automatic grade. It
 - That arm D survives a network partition. A live holder blocks its task.
 - That the auto-grade is a human adjudication.
 - That process wall time on this machine is the schedule length.
+
+## Harder run
+
+This section is fixed before the harder evidence run. It does not contain results.
+
+Why it exists: every arm scored 100% on the eight packets above, in both the
+mock and the local-model run. A test that one worker already passes cannot show
+another setup doing better.
+
+Sixteen packets, each labelled `SYNTHETIC`, in `eval/swarm/hard_corpus.py`, two
+per kind: superseded-source, authority-over-recency, arithmetic-check,
+exception-rule, multi-hop, unresolved-conflict, withdrawn-evidence,
+error-propagation. Each has one right answer, which is a FACT line to copy or
+UNKNOWN. Twelve expect a fact and four expect UNKNOWN. The eight original
+packets, the four arms, the prices, the caps and the faults are unchanged.
+
+Whole-task marks: `right`, `wrong` (a claim the key does not support), or
+`no_answer`. Score = mean tasks right / 16.
+
+Rules, applied to each table separately:
+
+1. The test has room only if arm A scores from 0.10 to 0.90. Outside that range
+   no comparison from that table is used.
+2. A setup beats one worker only if its score is at least 0.10 higher than A's.
+3. The original falsifiers and safety rule are reported unchanged.
+
+Mock run: ten repeats, seed `20270101` then `+1000` per repeat. Workers are
+scripted shortcuts in `eval/swarm/mock_readers.py`. `mixed` lets each blind
+worker draw its own shortcut. `shared` gives all workers the same one. Known in
+advance, by construction and not a finding: A, C and D ask the same worker once
+per task with the same seed, so their mock scores are identical; under `shared`,
+B's three workers agree and B scores the same as A.
+
+Arm B returns UNKNOWN unless all three workers agree. It can withhold a wrong
+answer. It cannot outvote one. This run keeps that rule.
+
+Local-model run, not yet done: three repeats, same seeds, same pinned weights
+and caps as above, temperature 0.7. At temperature 0 three copies of one model
+have almost no room to disagree, so B could not be tested fairly.

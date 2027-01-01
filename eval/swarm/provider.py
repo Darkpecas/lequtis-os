@@ -55,7 +55,7 @@ def load_provider(config: dict[str, Any] | None = None):
             )
         from eval.swarm.local_provider import LocalProvider
 
-        return LocalProvider()
+        return LocalProvider(temperature=config.get("temperature", 0))
     if not _money_cap_is_number(cap) or cap < 0:
         raise ProviderRefused(
             "hosted/paid provider refused: an explicit provider name and money cap are required; no call was made"
