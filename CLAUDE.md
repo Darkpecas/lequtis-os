@@ -29,7 +29,7 @@ Standing instructions for Claude Code working in this repository. Read this firs
 - Don't make irreversible changes (force-push, deleting data, flashing hardware) without asking.
 
 ## Git
-- Develop on `claude/relaxed-noether-5cg4py`. Never push to any other branch without permission.
+- Develop on the branch the session is given. Never push to `main`, or to any other branch without permission.
 - Commit and push only when I ask.
 - Open PRs as drafts, mirroring any PR template in the repo.
 
