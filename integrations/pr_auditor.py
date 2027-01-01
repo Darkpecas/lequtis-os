@@ -22,7 +22,6 @@ EVIDENCE_LABEL = "LOCAL PROOF, NOT LIVE VPS VERIFIED"
 # Path substrings that never auto-merge and always raise findings.
 BLOCK_PATH_NEEDLES = (
     (".env", "credentials"),
-    ("credential", "credentials"),
     ("/secrets/", "credentials"),
     (".pem", "credentials"),
     ("database/migrations/", "schema_migration"),
@@ -30,6 +29,24 @@ BLOCK_PATH_NEEDLES = (
     ("runtime/hermes", "infrastructure"),
     ("hostinger", "infrastructure"),
 )
+
+def _credential_named(path: str) -> bool:
+    """True when a path part names a credential file or folder.
+
+    Matches the word "credential" in any path part, but skips ``.py`` source
+    files: their added lines are already scanned for secret assignments, and
+    a file named after its subject (e.g. a test about credential paths) is
+    not itself a credential. Markdown, JSON, YAML and other data files stay
+    flagged.
+    """
+    parts = path.lower().split("/")
+    if "credential" not in "/".join(parts):
+        return False
+    name = parts[-1]
+    if name.endswith(".py"):
+        return any("credential" in part for part in parts[:-1])
+    return True
+
 
 DESTRUCTIVE_NEEDLES = (
     ("DROP TABLE", re.compile(r"\bDROP\s+TABLE\b", re.I)),
@@ -157,6 +174,9 @@ def audit(
             findings.append({"code": "credentials", "detail": path})
             continue
         if low.endswith(".env") or low.endswith(".env.local") or "/.env." in low:
+            findings.append({"code": "credentials", "detail": path})
+            continue
+        if _credential_named(path):
             findings.append({"code": "credentials", "detail": path})
             continue
         for needle, code in BLOCK_PATH_NEEDLES:
