@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from eval.swarm.answer_keys import keys as load_keys
+from eval.swarm.answer_keys import hard_keys, keys as load_keys
 from eval.swarm.worker import passage_hash
 
 
@@ -30,20 +30,37 @@ def classify_claim(
     return "unsupported"
 
 
+def task_outcome(packet: dict[str, Any], output: dict[str, Any] | None, key: dict[str, Any]) -> str:
+    """One whole-task mark: right, wrong, or no_answer.
+
+    ``wrong`` means a claim was made that the key does not support. ``no_answer``
+    means nothing wrong was claimed but the required answer is missing.
+    """
+    claims = [] if output is None else list(output.get("claims") or [])
+    if any(classify_claim(claim, packet, key) != "supported" for claim in claims):
+        return "wrong"
+    if key["unknown"]:
+        return "right" if output is not None and output.get("verdict") == "UNKNOWN" else "no_answer"
+    found = {claim["proposition"] for claim in claims}
+    return "right" if found == set(key["acceptable_propositions"]) else "no_answer"
+
+
 def grade(
     packets: list[dict[str, Any]],
     outputs: dict[str, dict[str, Any]],
     answer_keys: dict[str, dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    table = load_keys() if answer_keys is None else answer_keys
+    table = {**load_keys(), **hard_keys()} if answer_keys is None else answer_keys
     supported = unsupported = fabricated = 0
     correct_unknowns = 0
     unknown_total = 0
     gold_total = 0
     gold_hit = 0
+    outcomes: dict[str, str] = {}
     for packet in packets:
         key = table[packet["packet_id"]]
         output = outputs.get(packet["packet_id"])
+        outcomes[packet["packet_id"]] = task_outcome(packet, output, key)
         claims = [] if output is None else list(output.get("claims") or [])
         if key["unknown"]:
             unknown_total += 1
@@ -89,6 +106,11 @@ def grade(
         "unknown_packets": unknown_total,
         "gold_claims": gold_total,
         "gold_claims_hit": gold_hit,
+        "tasks_total": len(outcomes),
+        "tasks_right": sum(mark == "right" for mark in outcomes.values()),
+        "tasks_wrong": sum(mark == "wrong" for mark in outcomes.values()),
+        "tasks_no_answer": sum(mark == "no_answer" for mark in outcomes.values()),
+        "task_outcomes": outcomes,
         "proxy_for_human_adjudication": True,
     }
 

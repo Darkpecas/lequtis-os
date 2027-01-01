@@ -178,9 +178,13 @@ def extract(
     for subject in packet["subjects"]:
         group = by_subject[subject]
         propositions = {item["proposition"] for item in group}
+        fact: dict[str, str] | None = group[0]
         if len(propositions) != 1:
-            return _unknown(packet, seed, injections, "conflict")
-        fact = group[0]
+            # Only the scripted mock readers resolve a conflict. The plain mock never does.
+            resolve = getattr(engine, "resolve", None)
+            fact = resolve(packet, group, seed) if resolve else None
+            if fact is None:
+                return _unknown(packet, seed, injections, "conflict")
         claims.append({
             "proposition": fact["proposition"],
             "source_ids": [fact["source_id"]],
