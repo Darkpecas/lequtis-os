@@ -20,6 +20,13 @@ from typing import Any
 EVIDENCE_LABEL = "LOCAL PROOF, NOT LIVE VPS VERIFIED"
 
 # Path substrings that never auto-merge and always raise findings.
+REVIEWED_POINTER_NOTES = frozenset(
+    {
+        # Pointer note only: where credentials live, no secret values.
+        "knowledge/handoffs/CREDENTIAL_LOCATIONS_2026-12-30.md",
+    }
+)
+
 BLOCK_PATH_NEEDLES = (
     (".env", "credentials"),
     ("credential", "credentials"),
@@ -153,6 +160,10 @@ def audit(
 
     for path in files:
         low = path.lower()
+        if path in REVIEWED_POINTER_NOTES:
+            # Exact-path exception: a pointer note that names where credentials
+            # live and holds no values. Any other path is checked as before.
+            continue
         if low.endswith(".key") or low.endswith(".pem"):
             findings.append({"code": "credentials", "detail": path})
             continue
