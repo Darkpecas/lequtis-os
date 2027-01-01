@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#f2f2f7" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="LeQutis">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="apple-touch-icon" href="/icon-192.png">
+  <link rel="stylesheet" href="/app.css">
+  <title>LeQutis</title>
+</head>
+<body>
+  <main id="lock" class="lock" hidden>
+    <h1>LeQutis</h1>
+    <p id="lock-note" class="muted">Enter your PIN</p>
+    <form id="pin-form" autocomplete="off">
+      <input id="pin-input" type="password" inputmode="numeric" pattern="[0-9]*" autocomplete="one-time-code" aria-label="PIN" placeholder="PIN">
+      <button id="pin-submit" type="submit">Unlock</button>
+    </form>
+    <p id="pin-error" class="error" role="alert" hidden></p>
+  </main>
+
+  <div id="app" hidden>
+    <header class="bar">
+      <h1 id="title">Today</h1>
+      <span id="updated" class="muted" aria-live="polite"></span>
+      <button id="refresh" class="icon-btn" aria-label="Refresh">&#x21bb;</button>
+    </header>
+    <p id="banner" class="banner" hidden></p>
+
+    <section id="view-today" class="view" hidden></section>
+    <section id="view-memory" class="view" hidden>
+      <input id="memory-q" type="search" placeholder="Search memory" aria-label="Search memory" autocomplete="off">
+      <div id="memory-results"></div>
+    </section>
+    <section id="view-evidence" class="view" hidden></section>
+    <section id="view-status" class="view" hidden></section>
+
+    <nav class="tabs" aria-label="Sections">
+      <button data-tab="today" class="tab">Today</button>
+      <button data-tab="memory" class="tab">Memory</button>
+      <button data-tab="evidence" class="tab">Evidence</button>
+      <button data-tab="status" class="tab">Status</button>
+    </nav>
+  </div>
+  <script src="/app.js"></script>
+</body>
+</html>
