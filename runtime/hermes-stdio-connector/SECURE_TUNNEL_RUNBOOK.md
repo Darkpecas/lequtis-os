@@ -14,8 +14,9 @@ Document the *authorized* path once an operator has:
 ## Operator steps (manual)
 
 1. On Hostinger VPS, confirm:
-   - `python3 core/lequtis.py status`
-   - `python3 runtime/hermes-stdio-connector/host_preflight.py --json` → exit 0
+   - `LEQUTIS_STATE=/var/lib/lequtis python3 core/lequtis.py status`
+   - `LEQUTIS_STATE=/var/lib/lequtis python3 runtime/hermes-stdio-connector/host_preflight.py --json` → exit 0 and `db.path=/var/lib/lequtis/lequtis.db`
+   - The checkout-relative `state/lequtis.db` is separate from the deployed database. Confirm the preflight path matches the active `lequtis-mcp.service` state directory.
    - `hermes --version` (or host-specific `--help`)
 2. Keep `LEQUTIS_HERMES_QUERY` **unset** until scope is approved.
 3. Configure official `tunnel-client` with the account's existing tunnel ID

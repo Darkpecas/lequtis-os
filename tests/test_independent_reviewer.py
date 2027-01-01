@@ -93,6 +93,8 @@ class IndependentReviewerTests(unittest.TestCase):
         self.assertNotIn("gemini-test-key", encoded)
         self.assertNotIn("gemini-test-key", endpoint)
         self.assertEqual(body["generationConfig"]["responseMimeType"], "application/json")
+        self.assertEqual(body["generationConfig"]["thinkingConfig"]["thinkingLevel"], "LOW")
+        self.assertNotIn("temperature", body["generationConfig"])
         self.assertIn("DIFF:", body["contents"][0]["parts"][0]["text"])
         with self.assertRaises(RuntimeError):
             reviewer.resolve_endpoint(reviewer.DEFAULT_MODEL, "https://api.openai.com/v1/chat/completions")

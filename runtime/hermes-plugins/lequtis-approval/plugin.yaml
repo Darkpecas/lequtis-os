@@ -1,0 +1,4 @@
+name: lequtis-approval
+version: "1.1.0"
+description: "Alan-only /lq_approve, /lq_reject, /lq_pending for LeQutis canonical intake, and /lq_yes, /lq_no, /lq_later, /lq_question for her nightly question. Gateway slash commands checked against the real platform sender; no model tool."
+author: "Precious for Alan Gibson"
