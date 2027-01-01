@@ -1,0 +1,23 @@
+:root { --bg:#f5f5f7; --card:#fff; --ink:#1d1d1f; --mute:#6e6e73; --accent:#0a84ff; --line:#d2d2d7; --danger:#ff3b30; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { --bg:#000; --card:#1c1c1e; --ink:#f5f5f7; --mute:#98989d; --line:#38383a; } }
+:root[data-theme="dark"] { --bg:#000; --card:#1c1c1e; --ink:#f5f5f7; --mute:#98989d; --line:#38383a; }
+* { box-sizing: border-box; }
+body { margin:0; background:var(--bg); color:var(--ink); font:16px -apple-system,system-ui,sans-serif; min-height:100dvh; }
+header { position:sticky; top:0; z-index:2; display:flex; align-items:center; gap:8px; padding:12px 16px; padding-top:calc(12px + env(safe-area-inset-top)); background:var(--card); border-bottom:1px solid var(--line); }
+header h1 { font-size:18px; margin:0; flex:1; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+button, select, input, textarea { font:inherit; color:inherit; }
+.btn { background:var(--accent); color:#fff; border:0; border-radius:10px; padding:9px 14px; cursor:pointer; }
+.btn.ghost { background:transparent; color:var(--accent); padding:6px 8px; }
+.btn.danger { background:var(--danger); }
+main { max-width:720px; margin:0 auto; padding:16px; padding-bottom:calc(16px + env(safe-area-inset-bottom)); }
+.panel { background:var(--card); border:1px solid var(--line); border-radius:16px; padding:14px; margin-bottom:14px; }
+label { display:block; font-size:13px; color:var(--mute); margin:10px 0 4px; }
+input, select, textarea { width:100%; background:var(--bg); border:1px solid var(--line); border-radius:10px; padding:10px; }
+.small { font-size:13px; color:var(--mute); }
+.hidden { display:none !important; }
+.log { display:flex; flex-direction:column; gap:10px; margin-bottom:12px; }
+.msg { max-width:88%; padding:10px 13px; border-radius:16px; white-space:pre-wrap; overflow-wrap:anywhere; line-height:1.4; }
+.msg.user { align-self:flex-end; background:var(--accent); color:#fff; }
+.msg.bot { align-self:flex-start; background:var(--card); border:1px solid var(--line); }
+.composer { position:sticky; bottom:0; display:flex; gap:8px; align-items:flex-end; background:var(--bg); padding:8px 0 calc(8px + env(safe-area-inset-bottom)); }
+.composer textarea { resize:none; min-height:44px; max-height:140px; }
